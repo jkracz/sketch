@@ -56,11 +56,39 @@ For changes to the app:
     into an error the agent sees. Use `expect("<why it holds>")` only when the
     line above guarantees the value.
 - `cargo test` passes. The tests rewrite the screenshots in
-  `docs/screenshots/`, and on a Mac most come out different from the
-  committed ones. Unless the change is meant to update them, restore them with
-  `git checkout -- docs/screenshots` before committing.
+  `docs/screenshots/`, and many come out different from the committed ones on
+  another machine. Unless the change is meant to update them, restore them
+  with `git checkout -- docs/screenshots` before committing.
 
 Keep generated evidence under the ignored `.artifacts/` directory.
+
+## Checking the app on Linux without a desktop
+
+`sketch-rs --screenshot` and the tests need no display. To use the live app on
+a server or VM, run it on a virtual screen. On Debian or Ubuntu that takes
+`sudo apt install xvfb xdotool imagemagick` on top of the libraries in the
+README.
+
+```sh
+export DISPLAY=:97 SKETCH_RS_HOME="$(mktemp -d)" SKETCH_RS_MCP_PORT=31973
+Xvfb :97 -screen 0 1440x900x24 -nolisten tcp -noreset >/dev/null 2>&1 &
+until xdotool getdisplaygeometry >/dev/null 2>&1; do sleep 0.2; done
+./target/debug/sketch-rs &
+xdotool windowfocus --sync "$(xdotool search --sync --onlyvisible --name Sketch | tail -1)"
+sleep 2
+mkdir -p .artifacts && import -window root .artifacts/app.png
+```
+
+- Focus the window before typing. No window manager does it for you, and
+  without focus the app never gets the keys. The mouse works either way.
+- Sleep about 0.3 s between `xdotool mousemove` and the click or drag.
+- Reach MCP at `http://127.0.0.1:31973/mcp`.
+- Without a GPU, Mesa draws in software. Check behavior and layout there, and
+  measure speed on a machine with a GPU. The log's `eglInitialize` errors are
+  harmless.
+- Linux builds skip `src/macos` and everything behind
+  `cfg(target_os = "macos")`, so check changes to that code on a Mac.
+- Stop the app and Xvfb when you finish.
 
 ## Skill sources
 
