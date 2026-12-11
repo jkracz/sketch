@@ -1522,7 +1522,7 @@ impl TokenSet {
     }
 
     /// Replace every `var(...)` inside a longer value such as `1px solid var(--line)`.
-    pub fn expand_text(&self, v: &str, mode: Option<&str>) -> String {
+    fn expand_text(&self, v: &str, mode: Option<&str>) -> String {
         let mut out = String::new();
         let mut rest = v;
         while let Some(i) = rest.find("var(") {

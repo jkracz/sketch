@@ -1051,8 +1051,7 @@ fn svg_paints_resolve_in_css_groups_and_fallbacks() {
          <g color=\"currentColor\"><rect x=\"20\" width=\"5\" height=\"5\" fill=\"currentColor\"/></g>\
          <rect x=\"30\" width=\"5\" height=\"5\" fill=\"var(--nope, #00ff00)\"/>\
          <rect x=\"40\" width=\"5\" height=\"5\" fill=\"var(--nope, var(--ink))\"/>\
-         <rect x=\"50\" width=\"5\" height=\"5\" fill=\"none\" stroke=\"#123456\" \
-         stroke-width=\"var(--line)\"/></svg>",
+         </svg>",
     );
     assert!(r.get("warnings").is_none(), "{r}");
     let p = paths(&h);
@@ -1068,11 +1067,8 @@ fn svg_paints_resolve_in_css_groups_and_fallbacks() {
             (red, false),
             (Some(Color::rgb(0, 0xff, 0)), false),
             (Some(LIGHT), true),
-            (None, false),
         ]
     );
-    assert_eq!(p[5].style.stroke_width, 3.0);
-    assert_eq!(p[5].style.stroke, Some(Color::rgb(0x12, 0x34, 0x56)));
 }
 
 #[test]

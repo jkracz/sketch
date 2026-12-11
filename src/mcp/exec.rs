@@ -8,7 +8,7 @@
 
 use super::css::{self, Context, Styles};
 use super::html::{self, Element, Html};
-use super::svg_colors::{ColorSource, SvgColors};
+use super::svg_colors::SvgColors;
 use super::tools::TOP_LEVEL;
 use super::{Out, ToolResult, tools};
 use crate::editor::structure::{Source, instantiate};
@@ -3913,13 +3913,11 @@ impl Builder<'_, '_> {
         let raw = el.raw.clone().unwrap_or_default();
         let mut styles = behind(inherited, own);
         styles.extend(own.iter().cloned());
-        let text = ColorSource {
-            color: (styles.iter().rev())
-                .filter(|(k, _)| k == "color")
-                .find_map(|(_, v)| css::color(v))
-                .unwrap_or(Color::BLACK),
-            token: get(&styles, css::COLOR_MARKER).map(String::from),
-        };
+        let color = (styles.iter().rev())
+            .filter(|(k, _)| k == "color")
+            .find_map(|(_, v)| css::color(v))
+            .unwrap_or(Color::BLACK);
+        let token = get(&styles, css::COLOR_MARKER).map(String::from);
         let fs = 16.0;
         let size_of = |k: &str| {
             get(own, k)
@@ -3928,7 +3926,7 @@ impl Builder<'_, '_> {
         };
         let (w, h) = (size_of("width"), size_of("height"));
         let mode = self.mode.clone();
-        let mut colors = SvgColors::new(self.tokens, mode.as_deref(), &raw, text);
+        let mut colors = SvgColors::new(self.tokens, mode.as_deref(), &raw, (color, token));
         // Rebuild the opening tag with the final size so the importer scales the content.
         let body = raw.find('>').map_or("", |i| &raw[i + 1..]);
         let self_closing = raw[..raw.find('>').unwrap_or(0)].ends_with('/');
@@ -3939,17 +3937,16 @@ impl Builder<'_, '_> {
             }
             open += &format!(" {k}=\"{}\"", v.replace('"', "&quot;"));
         }
-        let paints: Vec<_> = css::split_top(el.attr("style").unwrap_or(""), ';')
+        let mut style: Vec<_> = css::split_top(el.attr("style").unwrap_or(""), ';')
             .into_iter()
             .filter(|d| (d.split_once(':')).is_some_and(|(k, _)| is_svg_paint(&css::camel(k))))
             .collect();
-        if !paints.is_empty() {
-            open += &format!(" style=\"{}\"", paints.join(";").replace('"', "&quot;"));
+        if get(own, "color").and_then(css::color).is_some() {
+            style.push(format!("color: {}", colors.text()));
         }
-        // `color` from a style beats the attribute, which beats an inherited one.
-        let own_color = get(own, "color").and_then(css::color).is_some();
+        open += &format!(" style=\"{}\"", style.join(";").replace('"', "&quot;"));
         let color = (el.attr("color"))
-            .filter(|c| !own_color && !matches!(c.trim(), "currentColor" | "inherit"))
+            .filter(|c| !matches!(c.trim(), "currentColor" | "inherit"))
             .unwrap_or(colors.text());
         open += &format!(" color=\"{}\"", color.replace('"', "&quot;"));
         if !el.attrs.iter().any(|(k, _)| k == "xmlns") {

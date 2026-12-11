@@ -5,21 +5,15 @@
 use crate::model::tokens::{closing_paren, var_name};
 use crate::model::{Color, Node, Paint, TokenProp, TokenSet, TokenValue};
 
-/// A color and, if it follows one, its token's id.
-#[derive(Clone)]
-pub struct ColorSource {
-    pub color: Color,
-    pub token: Option<String>,
-}
-
 pub struct SvgColors<'a> {
     tokens: &'a TokenSet,
     /// The token mode the markup shows, by name.
     mode: Option<&'a str>,
     /// Lowercase markup. A stand-in must not match a color the author wrote.
     markup: String,
-    stand_ins: Vec<(Color, ColorSource)>,
-    /// The stand-in for the text color around the `<svg>`.
+    /// Each token's stand-in, with the token's id and color.
+    stand_ins: Vec<(Color, String, Color)>,
+    /// The text color around the `<svg>`, or the stand-in for the token it follows.
     text: String,
     pub warnings: Vec<String>,
 }
@@ -29,7 +23,7 @@ impl<'a> SvgColors<'a> {
         tokens: &'a TokenSet,
         mode: Option<&'a str>,
         markup: &str,
-        text: ColorSource,
+        (color, token): (Color, Option<String>),
     ) -> SvgColors<'a> {
         let mut s = SvgColors {
             tokens,
@@ -39,7 +33,10 @@ impl<'a> SvgColors<'a> {
             text: String::new(),
             warnings: Vec::new(),
         };
-        s.text = s.stand_in(text);
+        s.text = match token {
+            Some(t) => s.stand_in(t, color),
+            None => color.to_hex(),
+        };
         s
     }
 
@@ -48,26 +45,23 @@ impl<'a> SvgColors<'a> {
         &self.text
     }
 
-    fn stand_in(&mut self, source: ColorSource) -> String {
-        if source.token.is_some()
-            && let Some((c, _)) = (self.stand_ins.iter()).find(|(_, s)| s.token == source.token)
-        {
+    fn stand_in(&mut self, token: String, color: Color) -> String {
+        if let Some((c, ..)) = self.stand_ins.iter().find(|(_, t, _)| *t == token) {
             return c.to_hex();
         }
         let mut n = 0x5b_3e_d7u32;
         loop {
             let c = Color::rgb((n >> 16) as u8, (n >> 8) as u8, n as u8);
             let hex = c.to_hex();
-            if !self.markup.contains(&hex) && self.stand_ins.iter().all(|(used, _)| *used != c) {
-                self.stand_ins.push((c, source));
+            if !self.markup.contains(&hex) && self.stand_ins.iter().all(|(used, ..)| *used != c) {
+                self.stand_ins.push((c, token, color));
                 return hex;
             }
             n = (n + 0x01_0b_35) & 0xff_ff_ff;
         }
     }
 
-    /// Replace every `var()` that is an attribute's or a CSS property's value: colors with
-    /// stand-ins, other properties with the token's value. usvg can't read
+    /// Replace every `var()` in a paint or `color` with a stand-in. usvg can't read
     /// `color="currentColor"`, so that becomes `inherit`, which means the same.
     pub fn resolve(&mut self, markup: &str) -> String {
         const CURRENT: &str = "currentColor";
@@ -96,8 +90,7 @@ impl<'a> SvgColors<'a> {
                     let p = p.to_string();
                     out.push_str(&self.color(&p, call));
                 }
-                Some(_) => out.push_str(&self.tokens.expand_text(call, self.mode)),
-                None => out.push_str(call),
+                _ => out.push_str(call),
             }
             rest = &tail[end + 1..];
         }
@@ -106,26 +99,23 @@ impl<'a> SvgColors<'a> {
     }
 
     fn color(&mut self, property: &str, call: &str) -> String {
-        let name = var_name(call).unwrap_or_default();
-        let token = self.tokens.by_css_name(name);
-        if let Some(t) = token
-            && let Some(TokenValue::Color(color)) = self.tokens.resolve_in(&t.id, self.mode)
-        {
-            let token = Some(t.id.clone());
-            return self.stand_in(ColorSource { color, token });
-        }
-        let inner = &call["var(".len()..call.len() - 1];
-        if let Some((_, fallback)) = inner.split_once(',') {
-            let fallback = fallback.trim();
-            return match fallback.starts_with("var(") {
-                true => self.color(property, fallback),
-                false => fallback.to_string(),
+        let mut value = call;
+        while let Some(name) = var_name(value) {
+            if let Some(t) = self.tokens.by_css_name(name)
+                && let Some(TokenValue::Color(c)) = self.tokens.resolve_in(&t.id, self.mode)
+            {
+                return self.stand_in(t.id.clone(), c);
+            }
+            let inner = &value["var(".len()..value.len() - 1];
+            let Some((_, fallback)) = inner.split_once(',') else {
+                self.warn(format!(
+                    "<svg> {property}: {value} names no color token, so it shows the text color."
+                ));
+                return self.text.clone();
             };
+            value = fallback.trim();
         }
-        self.warn(format!(
-            "<svg> {property}: {call} names no color token, so it shows the text color."
-        ));
-        self.text.clone()
+        value.to_string()
     }
 
     fn warn(&mut self, w: String) {
@@ -134,12 +124,13 @@ impl<'a> SvgColors<'a> {
         }
     }
 
-    /// The source a color read by usvg stands for, with the color's own alpha applied.
-    fn source(&self, c: Color) -> Option<(Color, Option<String>)> {
-        let (_, s) = (self.stand_ins.iter()).find(|(i, _)| (i.r, i.g, i.b) == (c.r, c.g, c.b))?;
-        let mut color = s.color;
+    /// The token a color read by usvg stands for, and the token's color with that color's alpha.
+    fn token(&self, c: Color) -> Option<(String, Color)> {
+        let (_, token, color) =
+            (self.stand_ins.iter()).find(|(i, ..)| (i.r, i.g, i.b) == (c.r, c.g, c.b))?;
+        let mut color = *color;
         color.a = (color.a as f64 * c.a as f64 / 255.0).round() as u8;
-        Some((color, s.token.clone()))
+        Some((token.clone(), color))
     }
 
     pub fn bind(&mut self, n: &mut Node) {
@@ -148,15 +139,15 @@ impl<'a> SvgColors<'a> {
         for p in &mut n.style.fills {
             match p {
                 Paint::Solid { color } => {
-                    if let Some((c, token)) = self.source(*color) {
-                        tokens.extend(token.map(|t| (TokenProp::Fill, t, color.a)));
+                    if let Some((token, c)) = self.token(*color) {
+                        tokens.push((TokenProp::Fill, token, color.a));
                         *color = c;
                     }
                 }
                 Paint::Linear { stops, .. } | Paint::Radial { stops, .. } => {
                     for s in stops {
-                        if let Some((c, token)) = self.source(s.color) {
-                            gradient |= token.is_some();
+                        if let Some((_, c)) = self.token(s.color) {
+                            gradient = true;
                             s.color = c;
                         }
                     }
@@ -165,9 +156,9 @@ impl<'a> SvgColors<'a> {
             }
         }
         if let Some(stroke) = &mut n.style.stroke
-            && let Some((c, token)) = self.source(*stroke)
+            && let Some((token, c)) = self.token(*stroke)
         {
-            tokens.extend(token.map(|t| (TokenProp::Stroke, t, stroke.a)));
+            tokens.push((TokenProp::Stroke, token, stroke.a));
             *stroke = c;
         }
         if gradient {
