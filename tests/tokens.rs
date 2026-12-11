@@ -968,3 +968,177 @@ fn deleting_a_token_keeps_a_text_styles_other_modes() {
     let list = call(&mut h, "get_tokens", json!({}));
     assert!(list["textStyles"][0].get("modes").is_none(), "{list}");
 }
+
+/// Writes `html` into a file whose `--ink` is black in Light and white in Dark.
+fn write_icon(h: &mut exec::SessionHost, html: &str) -> Value {
+    call(
+        h,
+        "create_tokens",
+        json!({"tokens": [
+            {"type": "color", "name": "--ink", "value": "#101010", "modes": {"Dark": "#fafafa"}},
+            {"type": "color", "name": "--glass", "value": "#10101080", "modes": {"Dark": "#fafafa80"}},
+            {"type": "borderWidth", "name": "--line", "value": "3px"},
+        ]}),
+    );
+    call(
+        h,
+        "write_html",
+        json!({"targetNodeId": "root", "mode": "insert-children", "html": html}),
+    )
+}
+
+fn paths(h: &exec::SessionHost) -> Vec<&sketch_rs::model::Node> {
+    let mut v: Vec<_> = (h.ed.doc.nodes.values())
+        .filter(|n| matches!(n.kind, NodeKind::Path { .. }))
+        .collect();
+    v.sort_by_key(|n| n.id.0);
+    v
+}
+
+const LIGHT: Color = Color::rgb(0x10, 0x10, 0x10);
+const DARK: Color = Color::rgb(0xfa, 0xfa, 0xfa);
+
+#[test]
+fn svg_strokes_follow_their_token_when_the_mode_changes() {
+    let icon = |svg: &str, text: &str| {
+        format!(
+            "<div style=\"width: 40px; height: 40px; color: {text}\"><svg width=\"24\" height=\"24\" \
+             viewBox=\"0 0 24 24\" {svg}><path d=\"M5 12h14\"/><path d=\"m12 5 7 7-7 7\"/></svg></div>"
+        )
+    };
+    for html in [
+        icon("fill=\"none\" stroke=\"var(--ink)\"", "red"),
+        icon("fill=\"none\" stroke=\"currentColor\"", "var(--ink)"),
+        icon(
+            "fill=\"none\" stroke=\"currentColor\" color=\"var(--ink)\"",
+            "red",
+        ),
+        icon(
+            "fill=\"none\" stroke=\"currentColor\" style=\"color: var(--ink)\"",
+            "red",
+        ),
+        icon("style=\"fill: none; stroke: var(--ink)\"", "red"),
+    ] {
+        let mut h = host();
+        let r = write_icon(&mut h, &html);
+        assert!(r.get("warnings").is_none(), "{html}: {r}");
+        let colors = |h: &exec::SessionHost| -> Vec<_> {
+            paths(h).iter().map(|n| n.style.stroke.unwrap()).collect()
+        };
+        assert_eq!(colors(&h), [LIGHT, LIGHT], "{html}");
+        let frame = h.ed.doc.get(paths(&h)[0].parent.unwrap()).unwrap();
+        assert_eq!(frame.style.stroke, None, "the icon's frame has no border");
+        for (mode, want) in [("Dark", DARK), ("Light", LIGHT)] {
+            call(
+                &mut h,
+                "update_styles",
+                json!({"updates": [{"nodeIds": [r["createdNodeIds"][0]], "styles": {"mode": mode}}]}),
+            );
+            assert_eq!(colors(&h), [want, want], "{html} in {mode}");
+        }
+    }
+}
+
+#[test]
+fn svg_paints_resolve_in_css_groups_and_fallbacks() {
+    let mut h = host();
+    let r = write_icon(
+        &mut h,
+        "<svg width=\"60\" height=\"10\" style=\"color: #ff0000\">\
+         <style>.a { fill: var(--ink) }</style>\
+         <rect class=\"a\" width=\"5\" height=\"5\"/>\
+         <g color=\"var(--ink)\"><rect x=\"10\" width=\"5\" height=\"5\" fill=\"currentColor\"/></g>\
+         <g color=\"currentColor\"><rect x=\"20\" width=\"5\" height=\"5\" fill=\"currentColor\"/></g>\
+         <rect x=\"30\" width=\"5\" height=\"5\" fill=\"var(--nope, #00ff00)\"/>\
+         <rect x=\"40\" width=\"5\" height=\"5\" fill=\"var(--nope, var(--ink))\"/>\
+         </svg>",
+    );
+    assert!(r.get("warnings").is_none(), "{r}");
+    let p = paths(&h);
+    let fills: Vec<_> = (p.iter())
+        .map(|n| (n.style.fill(), n.tokens.contains_key(&TokenProp::Fill)))
+        .collect();
+    let red = Some(Color::rgb(0xff, 0, 0));
+    assert_eq!(
+        fills,
+        [
+            (Some(LIGHT), true),
+            (Some(LIGHT), true),
+            (red, false),
+            (Some(Color::rgb(0, 0xff, 0)), false),
+            (Some(LIGHT), true),
+        ]
+    );
+}
+
+#[test]
+fn unknown_svg_tokens_warn_and_keep_the_shape() {
+    let mut h = host();
+    let r = write_icon(
+        &mut h,
+        "<svg width=\"24\" height=\"24\" style=\"color: #ff0000\" fill=\"none\">\
+         <path d=\"M0 0h9\" stroke=\"var(--nope)\"/><path d=\"M0 9h9\" stroke=\"var(--line)\"/></svg>",
+    );
+    let warnings = r["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 2, "{r}");
+    assert!(warnings[0].as_str().unwrap().contains("var(--nope)"), "{r}");
+    let strokes: Vec<_> = paths(&h).iter().map(|n| n.style.stroke).collect();
+    assert_eq!(strokes, [Some(Color::rgb(0xff, 0, 0)); 2]);
+}
+
+#[test]
+fn translucent_svg_paints_bind_when_the_layer_can_hold_their_opacity() {
+    let mut h = host();
+    let r = write_icon(
+        &mut h,
+        "<svg width=\"40\" height=\"10\">\
+         <rect width=\"5\" height=\"5\" fill=\"var(--glass)\"/>\
+         <rect x=\"10\" width=\"5\" height=\"5\" fill=\"var(--ink)\" fill-opacity=\"0.5\"/>\
+         <rect x=\"20\" width=\"5\" height=\"5\" fill=\"var(--ink)\" fill-opacity=\"0.5\" stroke=\"var(--ink)\"/>\
+         </svg>",
+    );
+    let half = Color::rgba(0x10, 0x10, 0x10, 0x80);
+    let p = paths(&h);
+    let fills: Vec<_> = (p.iter())
+        .map(|n| {
+            let bound = n.tokens.contains_key(&TokenProp::Fill);
+            (n.style.fill().unwrap(), n.style.opacity, bound)
+        })
+        .collect();
+    assert_eq!(
+        fills,
+        [(half, 1.0, true), (LIGHT, 0.5, true), (half, 1.0, false)]
+    );
+    assert!(p[2].tokens.contains_key(&TokenProp::Stroke));
+    assert_eq!(r["warnings"].as_array().unwrap().len(), 1, "{r}");
+}
+
+#[test]
+fn gradient_stops_take_the_tokens_color_and_warn() {
+    let mut h = host();
+    let r = write_icon(
+        &mut h,
+        "<svg width=\"10\" height=\"10\"><defs><linearGradient id=\"g\">\
+         <stop stop-color=\"var(--ink)\"/><stop offset=\"1\" stop-color=\"#ff0000\"/></linearGradient></defs>\
+         <rect width=\"5\" height=\"5\" fill=\"url(#g)\"/></svg>",
+    );
+    let p = paths(&h);
+    assert_eq!(p[0].style.fills[0].stops().unwrap()[0].color, LIGHT);
+    assert!(p[0].tokens.is_empty());
+    assert_eq!(r["warnings"].as_array().unwrap().len(), 1, "{r}");
+}
+
+#[test]
+fn text_follows_the_token_on_the_color_it_inherits() {
+    let mut h = host();
+    write_icon(
+        &mut h,
+        "<div style=\"color: var(--ink); padding: 8px\"><p>Bound</p><p style=\"color: #101010\">Plain</p></div>",
+    );
+    let bound = |name: &str| {
+        let n = h.ed.doc.nodes.values().find(|n| n.name == name).unwrap();
+        n.tokens.contains_key(&TokenProp::Fill)
+    };
+    assert!(bound("Bound"));
+    assert!(!bound("Plain"));
+}

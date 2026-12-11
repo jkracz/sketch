@@ -261,7 +261,7 @@ fn invalid(value: &str, kind: TokenKind) -> String {
 }
 
 /// Byte index of the `)` that closes the first `(` in `s`.
-fn closing_paren(s: &str) -> Option<usize> {
+pub fn closing_paren(s: &str) -> Option<usize> {
     let mut depth = 0;
     for (i, c) in s.char_indices() {
         match c {

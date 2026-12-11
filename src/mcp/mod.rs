@@ -13,6 +13,7 @@
 //! * [`vectors`]: booleans, path points, text ranges, arrow edits and pencil strokes.
 //! * [`tools`]: tool names, descriptions and schemas; [`css`] and [`html`]: the style and
 //!   markup mapping used by `write_html` / `update_styles`.
+//! * [`svg_colors`]: binds the colors in inline `<svg>` markup to tokens.
 //! * [`pages`] and [`projects`]: page, project, trash and unpublish tools, each module with
 //!   its own definitions and handlers.
 
@@ -29,6 +30,7 @@ pub mod pages;
 pub mod projects;
 pub mod server;
 pub mod styles;
+mod svg_colors;
 pub mod tools;
 pub mod vectors;
 
