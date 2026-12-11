@@ -8,6 +8,7 @@
 
 use super::css::{self, Context, Styles};
 use super::html::{self, Element, Html};
+use super::svg_colors::{ColorSource, SvgColors};
 use super::tools::TOP_LEVEL;
 use super::{Out, ToolResult, tools};
 use crate::editor::structure::{Source, instantiate};
@@ -3278,15 +3279,26 @@ fn get<'s>(st: &'s Styles, k: &str) -> Option<&'s str> {
         .map(|(_, v)| v.as_str())
 }
 
+/// `inherited` for an element with its `own` styles: a color of its own drops the token the
+/// inherited color follows.
+fn behind(inherited: &Styles, own: &Styles) -> Styles {
+    let mut out = inherited.clone();
+    if get(own, "color").and_then(css::color).is_some() {
+        out.retain(|(k, _)| k != css::COLOR_MARKER);
+    }
+    out
+}
+
 /// Inherited text properties for children, with font-size resolved to px.
 fn inherit(parent: &Styles, own: &Styles) -> Styles {
     let pfs = get(parent, "fontSize")
         .and_then(|v| css::length(v, 16.0))
         .unwrap_or(16.0);
-    let mut out: Styles = parent.clone();
+    let mut out = behind(parent, own);
     for (k, v) in own {
         let shadow_style = k.strip_prefix(css::EFFECT_STYLE_MARKER) == Some("textShadow");
-        if INHERITED.contains(&k.as_str()) || k == css::STYLE_MARKER || shadow_style {
+        let marker = k == css::STYLE_MARKER || k == css::COLOR_MARKER;
+        if INHERITED.contains(&k.as_str()) || marker || shadow_style {
             let v = if k == "fontSize" {
                 css::length(v, pfs).map_or(v.clone(), |px| format!("{px}px"))
             } else {
@@ -3332,6 +3344,12 @@ fn text_only(el: &Element) -> bool {
         Html::Text(_) => true,
         Html::Element(e) => html::is_inline(&e.tag) && text_only(e),
     })
+}
+
+/// A style on an `<svg>` that its shapes inherit, not one for the frame around them.
+fn is_svg_paint(key: &str) -> bool {
+    (key.starts_with("fill") || key.starts_with("stroke"))
+        && !matches!(key, "fillStyle" | "strokeStyle" | "strokeAlign")
 }
 
 fn is_flex(st: &Styles) -> bool {
@@ -3663,7 +3681,7 @@ impl Builder<'_, '_> {
         parent: &Parent,
         index: &mut Option<usize>,
     ) -> Option<NodeId> {
-        let mut styles = inherited.clone();
+        let mut styles = behind(inherited, own);
         styles.extend(own.iter().cloned());
         let fs = get(&styles, "fontSize")
             .and_then(|v| css::length(v, 16.0))
@@ -3893,10 +3911,15 @@ impl Builder<'_, '_> {
         index: &mut Option<usize>,
     ) -> Option<NodeId> {
         let raw = el.raw.clone().unwrap_or_default();
-        let color = get(own, "color")
-            .or_else(|| get(inherited, "color"))
-            .and_then(css::color)
-            .unwrap_or(Color::BLACK);
+        let mut styles = behind(inherited, own);
+        styles.extend(own.iter().cloned());
+        let text = ColorSource {
+            color: (styles.iter().rev())
+                .filter(|(k, _)| k == "color")
+                .find_map(|(_, v)| css::color(v))
+                .unwrap_or(Color::BLACK),
+            token: get(&styles, css::COLOR_MARKER).map(String::from),
+        };
         let fs = 16.0;
         let size_of = |k: &str| {
             get(own, k)
@@ -3904,16 +3927,31 @@ impl Builder<'_, '_> {
                 .or_else(|| el.attr(k).and_then(|v| css::length(v, fs)))
         };
         let (w, h) = (size_of("width"), size_of("height"));
+        let mode = self.mode.clone();
+        let mut colors = SvgColors::new(self.tokens, mode.as_deref(), &raw, text);
         // Rebuild the opening tag with the final size so the importer scales the content.
         let body = raw.find('>').map_or("", |i| &raw[i + 1..]);
         let self_closing = raw[..raw.find('>').unwrap_or(0)].ends_with('/');
         let mut open = String::from("<svg");
         for (k, v) in &el.attrs {
-            if matches!(k.as_str(), "width" | "height" | "style") {
+            if matches!(k.as_str(), "width" | "height" | "style" | "color") {
                 continue;
             }
             open += &format!(" {k}=\"{}\"", v.replace('"', "&quot;"));
         }
+        let paints: Vec<_> = css::split_top(el.attr("style").unwrap_or(""), ';')
+            .into_iter()
+            .filter(|d| (d.split_once(':')).is_some_and(|(k, _)| is_svg_paint(&css::camel(k))))
+            .collect();
+        if !paints.is_empty() {
+            open += &format!(" style=\"{}\"", paints.join(";").replace('"', "&quot;"));
+        }
+        // `color` from a style beats the attribute, which beats an inherited one.
+        let own_color = get(own, "color").and_then(css::color).is_some();
+        let color = (el.attr("color"))
+            .filter(|c| !own_color && !matches!(c.trim(), "currentColor" | "inherit"))
+            .unwrap_or(colors.text());
+        open += &format!(" color=\"{}\"", color.replace('"', "&quot;"));
         if !el.attrs.iter().any(|(k, _)| k == "xmlns") {
             open += " xmlns=\"http://www.w3.org/2000/svg\"";
         }
@@ -3923,9 +3961,14 @@ impl Builder<'_, '_> {
         if let Some(h) = h {
             open += &format!(" height=\"{h}\"");
         }
-        let src = format!("{open}>{}", if self_closing { "</svg>" } else { body })
-            .replace("currentColor", &color.to_hex());
-        let shapes = match crate::io::svg_import::parse(&src) {
+        let src = format!("{open}>{}", if self_closing { "</svg>" } else { body });
+        let parsed = crate::io::svg_import::parse(&colors.resolve(&src));
+        let shapes = parsed.map(|mut shapes| {
+            shapes.iter_mut().for_each(|n| colors.bind(n));
+            shapes
+        });
+        self.warnings.append(&mut colors.warnings);
+        let shapes = match shapes {
             Ok(s) => s,
             Err(e) => {
                 self.warnings.push(format!("<svg>: {e}"));
@@ -3946,7 +3989,10 @@ impl Builder<'_, '_> {
         f.name = Self::layer_name(el).unwrap_or_else(|| "Icon".into());
         let st: Styles = own
             .iter()
-            .filter(|(k, _)| k != "width" && k != "height")
+            .filter(|(k, _)| {
+                let k = k.strip_prefix(css::TOKEN_MARKER).unwrap_or(k);
+                k != "width" && k != "height" && !is_svg_paint(k)
+            })
             .cloned()
             .collect();
         let a = css::apply(&mut f, &st, &parent.ctx());

@@ -779,6 +779,8 @@ pub fn blur_list_css(effects: &[Effect], kind: EffectKind) -> Option<String> {
 pub const TOKEN_MARKER: &str = "--token:";
 /// Carries the style id from `TokenSet::expand_styles`; text children inherit it.
 pub const STYLE_MARKER: &str = "--token:textStyle";
+/// Carries the token id behind an inherited `color`.
+pub const COLOR_MARKER: &str = "--token:color";
 /// `<marker><cssKey>` holds the style id, a space and resolved effects as JSON.
 pub const EFFECT_STYLE_MARKER: &str = "--token:effectStyle:";
 

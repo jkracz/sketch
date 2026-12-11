@@ -560,7 +560,8 @@ fn core_definitions() -> Vec<Value> {
              border-radius, opacity, overflow:hidden, mix-blend-mode, width/height (px, %, \
              fit-content).\n\
              - <img src> takes paper-asset:///abs/path, file:// URLs, absolute paths or data: URIs. \
-             <svg> markup is imported as vector layers.\n\
+             <svg> markup is imported as vector layers. A fill or stroke of var(--token), or of \
+             currentColor under a color: var(--token), binds to the token and follows modes.\n\
              - layer-name=\"...\" names layers; <x-sketch-clone node-id=\"ID\" style=\"...\"/> \
              clones an existing node.\n\
              - <x-sketch-instance component=\"Button\" style=\"...\"/> places an instance of \
@@ -1113,7 +1114,9 @@ Elements: div/section/header/footer/nav/main/article/aside/ul/ol/li/button/form 
 p/h1–h6/span/label/a/strong/em/code/pre (elements holding only text) → text layers (with a
 frame around them when they have a background, border, padding or box-shadow); img → image
 rectangle;
-svg → vector layers; br → line break; x-sketch-clone node-id=ID → copy of an existing layer;
+svg → vector layers (fill, stroke and color take var(--token) and bind to it, and currentColor
+binds to the token on the color around it); br → line break;
+x-sketch-clone node-id=ID → copy of an existing layer;
 x-sketch-instance component=Name → instance of one of the file's components (see get_basic_info)
 or of a design system's (see get_design_system).
 

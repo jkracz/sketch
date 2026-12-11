@@ -261,7 +261,7 @@ fn invalid(value: &str, kind: TokenKind) -> String {
 }
 
 /// Byte index of the `)` that closes the first `(` in `s`.
-fn closing_paren(s: &str) -> Option<usize> {
+pub fn closing_paren(s: &str) -> Option<usize> {
     let mut depth = 0;
     for (i, c) in s.char_indices() {
         match c {
@@ -1522,7 +1522,7 @@ impl TokenSet {
     }
 
     /// Replace every `var(...)` inside a longer value such as `1px solid var(--line)`.
-    fn expand_text(&self, v: &str, mode: Option<&str>) -> String {
+    pub fn expand_text(&self, v: &str, mode: Option<&str>) -> String {
         let mut out = String::new();
         let mut rest = v;
         while let Some(i) = rest.find("var(") {
