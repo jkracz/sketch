@@ -9,8 +9,9 @@ pub struct SvgColors<'a> {
     tokens: &'a TokenSet,
     /// The token mode the markup shows, by name.
     mode: Option<&'a str>,
-    /// Lowercase markup. A stand-in must not match a color the author wrote.
-    markup: String,
+    /// Where an author's colors can be: the lowercase markup, the text color, and the
+    /// markup's whole numbers joined by commas, for `rgb()`. No stand-in may match one.
+    authored: String,
     /// Each token's stand-in, with the token's id and color.
     stand_ins: Vec<(Color, String, Color)>,
     /// The text color around the `<svg>`, or the stand-in for the token it follows.
@@ -25,10 +26,18 @@ impl<'a> SvgColors<'a> {
         markup: &str,
         (color, token): (Color, Option<String>),
     ) -> SvgColors<'a> {
+        let numbers: Vec<&str> = (markup.split(|c: char| !c.is_ascii_digit()))
+            .filter(|n| !n.is_empty())
+            .collect();
         let mut s = SvgColors {
             tokens,
             mode,
-            markup: markup.to_ascii_lowercase(),
+            authored: format!(
+                "{} {} ,{},",
+                markup.to_ascii_lowercase(),
+                color.to_hex(),
+                numbers.join(",")
+            ),
             stand_ins: Vec::new(),
             text: String::new(),
             warnings: Vec::new(),
@@ -53,7 +62,9 @@ impl<'a> SvgColors<'a> {
         loop {
             let c = Color::rgb((n >> 16) as u8, (n >> 8) as u8, n as u8);
             let hex = c.to_hex();
-            if !self.markup.contains(&hex) && self.stand_ins.iter().all(|(used, ..)| *used != c) {
+            let rgb = format!(",{},{},{},", c.r, c.g, c.b);
+            let free = !self.authored.contains(&hex) && !self.authored.contains(&rgb);
+            if free && self.stand_ins.iter().all(|(used, ..)| *used != c) {
                 self.stand_ins.push((c, token, color));
                 return hex;
             }
