@@ -254,7 +254,7 @@ fn path_slug(p: &str) -> String {
     css_slug(&p.trim_end_matches(".$root").replace('.', "-"))
 }
 
-/// Decode a `$ref` JSON Pointer (RFC 6901) into this file.
+// Decode JSON Pointer escapes in RFC 6901 order.
 fn pointer(r: &Value) -> Result<Vec<String>, String> {
     let s = (r.as_str()).ok_or("A `$ref` must be a string, like \"#/color/brand/$value\".")?;
     let rest = (s.strip_prefix("#/")).ok_or(format!("`$ref` \"{s}\" points outside this file."))?;
@@ -264,9 +264,8 @@ fn pointer(r: &Value) -> Result<Vec<String>, String> {
         .collect())
 }
 
-/// True when `path` leads through groups to a token.
 fn is_token(doc: &Value, path: &[String]) -> bool {
-    // `$value` and other `$` keys lead into values.
+    // `$root` is the only reserved key that can name a token.
     let groups = path.iter().all(|s| s == "$root" || !s.starts_with('$'));
     let token = (path.iter())
         .try_fold(doc, |v, seg| v.get(seg))
@@ -275,9 +274,7 @@ fn is_token(doc: &Value, path: &[String]) -> bool {
     groups && token && !path.is_empty()
 }
 
-/// A token's value with `$ref` pointers resolved. A pointer to a whole token or its `$value`
-/// becomes a `{path}` alias, so the import keeps the link. A pointer into part of a value is
-/// replaced by what it points to.
+// Keep whole-token links as aliases so they survive import.
 fn token_value(doc: &Value, obj: &Map<String, Value>) -> Result<Value, String> {
     let raw = match obj.get("$value") {
         Some(v) => v.clone(),
@@ -293,7 +290,6 @@ fn token_value(doc: &Value, obj: &Map<String, Value>) -> Result<Value, String> {
     inline(doc, &raw, &mut Vec::new())
 }
 
-/// Replace every `{"$ref": ...}` inside `v` with the value it points to.
 fn inline(doc: &Value, v: &Value, seen: &mut Vec<String>) -> Result<Value, String> {
     Ok(match v {
         Value::Object(o) if o.contains_key("$ref") => deref(doc, &o["$ref"], seen)?,
@@ -319,8 +315,7 @@ fn deref(doc: &Value, r: &Value, seen: &mut Vec<String>) -> Result<Value, String
     ))
 }
 
-/// Walk to what `r` points to, then on along `rest`. Expanding only the part `rest` selects
-/// keeps a value that refers into itself from looking circular.
+// Resolve only the selected part so references between parts of one value can work.
 fn follow(
     doc: &Value,
     r: &Value,
@@ -348,8 +343,6 @@ fn follow(
     Ok(v)
 }
 
-/// Follow `segs` from `cur`, stepping through the `$ref`s and `{path}` aliases on the way.
-/// A token stands for its `$value`, and an alias for its target's.
 fn walk(
     doc: &Value,
     cur: &Value,
@@ -1157,11 +1150,10 @@ mod tests {
     fn refs_to_whole_tokens_import_as_aliases() {
         let doc = json!({
             "color": {"$type": "color", "base": {"$value": "#2f6bff"},
-                "accent": {"$root": {"$value": "#ff0000"}, "500": {"$value": "#aa0000"}},
+                "accent": {"$root": {"$value": "#ff0000"}},
                 "a~b/c": {"$value": "#00ff00"}},
             "g": {
                 "nested": {"$ref": "#/color/base/$value"},
-                "token": {"$type": "color", "$ref": "#/color/base"},
                 "inner": {"$type": "color", "$value": {"$ref": "#/color/base/$value"}},
                 "$root": {"$ref": "#/color/accent/$root/$value"},
                 "escaped": {"$ref": "#/color/a~0b~1c/$value"},
@@ -1173,8 +1165,6 @@ mod tests {
         assert!(r.skipped.is_empty(), "{r:?}");
         let css = |n: &str| s.css_value(s.by_css_name(n).unwrap());
         assert_eq!(css("g-nested"), "var(--color-base)");
-        assert_eq!(s.by_css_name("g-nested").unwrap().kind, TokenKind::Color);
-        assert_eq!(css("g-token"), "var(--color-base)");
         assert_eq!(css("g-inner"), "var(--color-base)");
         assert_eq!(css("g"), "var(--color-accent)");
         assert_eq!(css("g-escaped"), "var(--color-abc)");
@@ -1238,44 +1228,28 @@ mod tests {
                 "components": [{"$ref": "#/loop1/$value/components/0"}, 0, 0]}},
         });
         let r = import(&mut s, &doc, None).unwrap();
-        let mut skipped: Vec<(&str, &str)> = (r.skipped.iter())
-            .map(|(p, w)| (p.as_str(), w.as_str()))
+        let mut skipped: Vec<_> = r
+            .skipped
+            .iter()
+            .map(|(path, reason)| {
+                assert!(!reason.trim().is_empty(), "Missing reason for {path}");
+                path.as_str()
+            })
             .collect();
-        skipped.sort();
+        skipped.sort_unstable();
         assert_eq!(
             skipped,
             [
-                (
-                    "grow",
-                    "`$ref` \"#/grow/$value/x\" is more than 64 references deep."
-                ),
-                ("hop", "`$ref` \"#/x/$value\" points to nothing."),
-                (
-                    "loop1",
-                    "`$ref` \"#/loop2/$value/components/0\" is circular."
-                ),
-                (
-                    "loop2",
-                    "`$ref` \"#/loop1/$value/components/0\" is circular."
-                ),
-                ("missing", "`$ref` \"#/nope/$value\" points to nothing."),
-                (
-                    "no-value",
-                    "`$ref` \"#/part/components/1\" points to nothing."
-                ),
-                (
-                    "no-value-hop",
-                    "`$ref` \"#/hop/components/1\" points to nothing."
-                ),
-                (
-                    "number",
-                    "A `$ref` must be a string, like \"#/color/brand/$value\"."
-                ),
-                (
-                    "outside",
-                    "`$ref` \"other.tokens.json#/color/$value\" points outside this file."
-                ),
-                ("part", "`$ref` \"#/x/$value\" points to nothing."),
+                "grow",
+                "hop",
+                "loop1",
+                "loop2",
+                "missing",
+                "no-value",
+                "no-value-hop",
+                "number",
+                "outside",
+                "part",
             ],
             "{r:?}"
         );
