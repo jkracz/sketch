@@ -275,11 +275,13 @@ fn token_value(doc: &Value, obj: &Map<String, Value>) -> Result<Value, String> {
     if let Some(r) = raw.get("$ref") {
         let segs = pointer(r)?;
         let path = segs.strip_suffix(&["$value".to_string()]).unwrap_or(&segs);
+        // Only groups lead to a token. `$value` and other `$` keys lead into values.
+        let groups = path.iter().all(|s| s == "$root" || !s.starts_with('$'));
         let token = (path.iter())
             .try_fold(doc, |v, seg| v.get(seg))
             .and_then(Value::as_object)
             .is_some_and(|t| t.contains_key("$value") || t.contains_key("$ref"));
-        if token && !path.is_empty() {
+        if groups && token && !path.is_empty() {
             return Ok(json!(format!("{{{}}}", path.join("."))));
         }
     }
@@ -317,14 +319,24 @@ fn deref(doc: &Value, r: &Value, seen: &mut Vec<String>) -> Result<Value, String
 }
 
 /// Follow `segs` from `cur`, stepping through the `$ref`s and `{path}` aliases on the way.
+/// A token stands for its `$value`, and an alias for its target's.
 fn walk(
     doc: &Value,
     cur: &Value,
     segs: &[String],
     seen: &mut Vec<String>,
 ) -> Result<Option<Value>, String> {
+    if let Some(p) = alias_path(cur) {
+        let esc = |s: &str| s.replace('~', "~0").replace('/', "~1");
+        let p: Vec<String> = p.split('.').map(esc).collect();
+        let target = deref(doc, &json!(format!("#/{}/$value", p.join("/"))), seen)?;
+        return walk(doc, &target, segs, seen);
+    }
     let Some((seg, rest)) = segs.split_first() else {
-        return inline(doc, cur, seen).map(Some);
+        return match cur.get("$value") {
+            Some(v) => walk(doc, v, &[], seen),
+            None => inline(doc, cur, seen).map(Some),
+        };
     };
     let child = match cur {
         Value::Array(a) => seg.parse::<usize>().ok().and_then(|i| a.get(i)),
@@ -333,18 +345,11 @@ fn walk(
     if let Some(next) = child {
         return walk(doc, next, rest, seen);
     }
-    let target = match cur {
-        Value::Object(o) if o.contains_key("$ref") => deref(doc, &o["$ref"], seen)?,
-        v => match alias_path(v) {
-            Some(p) => {
-                let esc = |s: &str| s.replace('~', "~0").replace('/', "~1");
-                let p: Vec<String> = p.split('.').map(esc).collect();
-                deref(doc, &json!(format!("#/{}/$value", p.join("/"))), seen)?
-            }
-            None => return Ok(None),
-        },
+    let Some(r) = cur.get("$ref") else {
+        return Ok(None);
     };
-    // A `$ref` token stands in for its `$value`. A `$ref` inside a value is the value.
+    let target = deref(doc, r, seen)?;
+    // A `$ref` token's `$value` is the target. A `$ref` inside a value is the value.
     walk(
         doc,
         &target,
@@ -1155,20 +1160,25 @@ mod tests {
                 "$value": {"colorSpace": "srgb", "components": [1, 0, 0]}},
             "alias": {"$type": "color", "$value": "{brand}"},
             "via": {"$type": "color", "$ref": "#/alias/$value"},
+            "whole": {"$type": "color", "$ref": "#/brand"},
             "tint": {"$type": "color", "$value": {"colorSpace": "srgb",
-                "components": [0, {"$ref": "#/via/$value/components/0"}, 0]}},
+                "components": [0, {"$ref": "#/via/$value/components/0"},
+                    {"$ref": "#/whole/$value/components/0"}]}},
+            "opacity": {"$type": "number", "a": {"$value": 0.5}, "b": {"$value": "{opacity.a}"}},
             "space": {"$type": "dimension",
                 "sm": {"$value": {"value": 8, "unit": "px"}},
                 "md": {"$value": {"value": {"$ref": "#/space/sm/$value/value"}, "unit": "rem"}},
-                "n": {"$ref": "#/space/sm/$value/value"}},
+                "half": {"$value": {"value": {"$ref": "#/opacity/b/$value"}, "unit": "rem"}},
+                "n": {"$ref": "#/space/md/$value/value"}},
         });
         let mut s = TokenSet::default();
         let r = import(&mut s, &doc, None).unwrap();
         assert!(r.skipped.is_empty(), "{r:?}");
         let css = |n: &str| s.css_value(s.by_css_name(n).unwrap());
         assert_eq!(css("via"), "var(--alias)");
-        assert_eq!(css("tint"), "#00ff00");
+        assert_eq!(css("tint"), "#00ffff");
         assert_eq!(css("space-md"), "128px");
+        assert_eq!(css("space-half"), "8px");
         assert_eq!(css("space-n"), "8px");
     }
 
