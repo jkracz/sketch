@@ -2874,18 +2874,13 @@ fn jsx_node(
         }
         _ => {
             // Vectors, lines, arrows, ink: inline SVG of just this node.
-            let vars = |n: &Node| {
-                let fill = match n.style.fills.last() {
-                    Some(Paint::Solid { color }) => Some(*color),
-                    _ => None,
-                };
-                [(TokenProp::Fill, fill), (TokenProp::Stroke, n.style.stroke)]
-                    .into_iter()
-                    .filter_map(|(prop, color)| {
-                        let t = tokens.get(n.tokens.get(&prop)?)?;
-                        Some((color?, format!("var({})", tokens.css_name(t))))
-                    })
-                    .collect()
+            let var = |n: &Node, prop| {
+                let t = tokens.get(n.tokens.get(&prop)?)?;
+                Some(format!("var({})", tokens.css_name(t)))
+            };
+            let vars = |n: &Node| crate::io::svg::ColorVars {
+                fill: var(n, TokenProp::Fill),
+                stroke: var(n, TokenProp::Stroke),
             };
             let svg = crate::io::svg::export_with_vars(doc, &[id], &vars).unwrap_or_default();
             let svg = svg

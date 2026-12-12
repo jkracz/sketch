@@ -3,7 +3,7 @@
 
 use crate::assets;
 use crate::geom::{Rect, v2};
-use crate::model::{BlendMode, Color, Document, EffectKind, Node, NodeId, NodeKind, Stop};
+use crate::model::{BlendMode, Color, Document, EffectKind, Node, NodeId, NodeKind, Paint, Stop};
 use crate::render::draw::{self, DrawOp, PaintSpec};
 use crate::text;
 use std::fmt::Write;
@@ -43,9 +43,13 @@ fn color_attr(attr: &str, c: [f32; 4]) -> String {
     }
 }
 
-/// A node's colors and the CSS values, such as `var(--ink)`, to write in their place. Only for
-/// markup read inside Sketch, where the variables exist.
-pub type ColorVars = Vec<(Color, String)>;
+/// CSS values, such as `var(--ink)`, to write in place of a node's top fill and stroke colors.
+/// Only for markup read inside Sketch, where the variables exist.
+#[derive(Default)]
+pub struct ColorVars {
+    pub fill: Option<String>,
+    pub stroke: Option<String>,
+}
 
 /// `attr` set to a CSS value; `opacity` is what the node's opacity adds on top of it.
 fn var_attr(attr: &str, value: &str, opacity: f64) -> String {
@@ -134,6 +138,9 @@ fn painted(doc: &Document, roots: &[NodeId], effects: bool) -> Vec<Rect> {
     rects
 }
 
+/// The drawn top fill and stroke colors of a node, each with its CSS value.
+type Paints = [(Option<[f32; 4]>, Option<String>); 2];
+
 struct Writer<'a> {
     doc: &'a Document,
     vars: Option<&'a dyn Fn(&Node) -> ColorVars>,
@@ -218,12 +225,19 @@ impl Writer<'_> {
         })
     }
 
-    /// `vars` pairs drawn colors with the values to write for them. Matching by color keeps the
-    /// value with its paint when a stroke color fills an arrowhead or a fill color hatches.
-    fn ops(&mut self, ops: &[DrawOp], ind: &str, vars: &[([f32; 4], String)], opacity: f64) {
+    /// `paints` pairs the node's drawn fill and stroke colors with the values to write for them.
+    /// An op takes the value of the paint its color came from, trying its own kind first: an
+    /// arrowhead fills with the stroke color, and hatching strokes with the fill color.
+    fn ops(&mut self, ops: &[DrawOp], ind: &str, paints: &Paints, opacity: f64) {
         let var = |attr: &str, c: [f32; 4]| {
-            let (_, v) = vars.iter().find(|(vc, _)| *vc == c)?;
-            Some(var_attr(attr, v, opacity))
+            let [fill, stroke] = paints;
+            let order = if attr == "fill" {
+                [fill, stroke]
+            } else {
+                [stroke, fill]
+            };
+            let (_, v) = order.into_iter().find(|(pc, _)| *pc == Some(c))?;
+            Some(var_attr(attr, v.as_deref()?, opacity))
         };
         for op in ops {
             match op {
@@ -380,10 +394,16 @@ impl Writer<'_> {
             id.0
         );
         let d = draw::node_draw(nd, wr, op);
-        let vars: Vec<_> = (self.vars.map(|f| f(nd)).unwrap_or_default().into_iter())
-            .map(|(c, v)| (c.to_f32(op), v))
-            .collect();
-        self.ops(&d.ops, &format!("{ind}  "), &vars, op);
+        let vars = self.vars.map(|f| f(nd)).unwrap_or_default();
+        let fill = match nd.style.fills.last() {
+            Some(Paint::Solid { color }) => Some(color.to_f32(op)),
+            _ => None,
+        };
+        let paints = [
+            (fill, vars.fill),
+            (nd.style.stroke.map(|c| c.to_f32(op)), vars.stroke),
+        ];
+        self.ops(&d.ops, &format!("{ind}  "), &paints, op);
         if !nd.children.is_empty() {
             let clip = matches!(nd.kind, NodeKind::Frame { clip: true });
             if clip {

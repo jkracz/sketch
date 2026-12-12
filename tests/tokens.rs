@@ -1188,6 +1188,41 @@ fn get_jsx_prints_the_token_a_vector_color_follows() {
 }
 
 #[test]
+fn get_jsx_keeps_equal_vector_colors_on_their_own_tokens() {
+    let mut h = host();
+    call(
+        &mut h,
+        "create_tokens",
+        json!({"tokens": [
+            {"type": "color", "name": "--ink", "value": "#101010", "modes": {"Dark": "#fafafa"}},
+            {"type": "color", "name": "--edge", "value": "#101010", "modes": {"Dark": "#ff0000"}},
+        ]}),
+    );
+    let rect = |paint: &str| {
+        format!("<svg width=\"24\" height=\"24\" {paint}><rect width=\"5\" height=\"5\"/></svg>")
+    };
+    let html = format!(
+        "<div style=\"display: flex\">{}{}</div>",
+        rect("fill=\"var(--ink)\" stroke=\"var(--edge)\""),
+        rect("fill=\"var(--ink)\" stroke=\"#101010\""),
+    );
+    let r = call(
+        &mut h,
+        "write_html",
+        json!({"targetNodeId": "root", "mode": "insert-children", "html": html}),
+    );
+    let jsx = call(&mut h, "get_jsx", json!({"nodeId": r["createdNodeIds"][0]}));
+    let jsx = jsx.as_str().unwrap();
+    for (attr, n) in [
+        ("fill=\"var(--ink)\"", 2),
+        ("stroke=\"var(--edge)\"", 1),
+        ("stroke=\"#101010\"", 1),
+    ] {
+        assert_eq!(jsx.matches(attr).count(), n, "{attr} in {jsx}");
+    }
+}
+
+#[test]
 fn text_follows_the_token_on_the_color_it_inherits() {
     let mut h = host();
     write_icon(
