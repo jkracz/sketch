@@ -258,10 +258,31 @@ fn path_slug(p: &str) -> String {
 fn pointer(r: &Value) -> Result<Vec<String>, String> {
     let s = (r.as_str()).ok_or("A `$ref` must be a string, like \"#/color/brand/$value\".")?;
     let rest = (s.strip_prefix("#/")).ok_or(format!("`$ref` \"{s}\" points outside this file."))?;
+    if rest
+        .split("~0")
+        .any(|p| p.split("~1").any(|p| p.contains('~')))
+    {
+        return Err(format!("`$ref` \"{s}\" has a `~` that isn't `~0` or `~1`."));
+    }
     Ok(rest
         .split('/')
         .map(|seg| seg.replace("~1", "/").replace("~0", "~"))
         .collect())
+}
+
+/// An RFC 6901 array index: no sign and no leading zero.
+fn index(seg: &str) -> Option<usize> {
+    let digits = !seg.is_empty() && seg.bytes().all(|b| b.is_ascii_digit());
+    (digits && (seg == "0" || !seg.starts_with('0'))).then(|| seg.parse().ok())?
+}
+
+/// The `$ref`s followed so far for one token.
+#[derive(Default)]
+struct Refs {
+    /// Hops still open, each with the rest of its pointer.
+    stack: Vec<String>,
+    /// Every hop, to bound files whose refs multiply.
+    hops: usize,
 }
 
 fn is_token(doc: &Value, path: &[String]) -> bool {
@@ -287,10 +308,10 @@ fn token_value(doc: &Value, obj: &Map<String, Value>) -> Result<Value, String> {
             return Ok(json!(format!("{{{}}}", path.join("."))));
         }
     }
-    inline(doc, &raw, &mut Vec::new())
+    inline(doc, &raw, &mut Refs::default())
 }
 
-fn inline(doc: &Value, v: &Value, seen: &mut Vec<String>) -> Result<Value, String> {
+fn inline(doc: &Value, v: &Value, seen: &mut Refs) -> Result<Value, String> {
     Ok(match v {
         Value::Object(o) if o.contains_key("$ref") => deref(doc, &o["$ref"], seen)?,
         Value::Object(o) => Value::Object(
@@ -307,7 +328,7 @@ fn inline(doc: &Value, v: &Value, seen: &mut Vec<String>) -> Result<Value, Strin
     })
 }
 
-fn deref(doc: &Value, r: &Value, seen: &mut Vec<String>) -> Result<Value, String> {
+fn deref(doc: &Value, r: &Value, seen: &mut Refs) -> Result<Value, String> {
     let v = follow(doc, r, &[], seen)?;
     v.ok_or(format!(
         "`$ref` \"{}\" points to nothing.",
@@ -320,26 +341,32 @@ fn follow(
     doc: &Value,
     r: &Value,
     rest: &[String],
-    seen: &mut Vec<String>,
+    seen: &mut Refs,
 ) -> Result<Option<Value>, String> {
     let mut segs = pointer(r)?;
     let s = r.as_str().unwrap_or_default();
     // The same hop with a different `rest` reads another part. A cap catches loops whose
     // `rest` grows on each pass.
     let key = format!("{s} {}", rest.join("/"));
-    if seen.contains(&key) {
+    if seen.stack.contains(&key) {
         return Err(format!("`$ref` \"{s}\" is circular."));
     }
-    if seen.len() >= 64 {
+    if seen.stack.len() >= 64 {
         return Err(format!("`$ref` \"{s}\" is more than 64 references deep."));
     }
-    seen.push(key);
+    seen.hops += 1;
+    if seen.hops > 1000 {
+        return Err(format!(
+            "`$ref` \"{s}\" expands to more than 1000 references."
+        ));
+    }
+    seen.stack.push(key);
     if !rest.is_empty() && is_token(doc, &segs) {
         segs.push("$value".into());
     }
     segs.extend_from_slice(rest);
     let v = walk(doc, doc, &segs, false, seen)?;
-    seen.pop();
+    seen.stack.pop();
     Ok(v)
 }
 
@@ -348,7 +375,7 @@ fn walk(
     cur: &Value,
     segs: &[String],
     in_value: bool,
-    seen: &mut Vec<String>,
+    seen: &mut Refs,
 ) -> Result<Option<Value>, String> {
     if let Some(p) = alias_path(cur) {
         let esc = |s: &str| s.replace('~', "~0").replace('/', "~1");
@@ -362,7 +389,7 @@ fn walk(
         };
     };
     let child = match cur {
-        Value::Array(a) => seg.parse::<usize>().ok().and_then(|i| a.get(i)),
+        Value::Array(a) => index(seg).and_then(|i| a.get(i)),
         v => v.get(seg),
     };
     if let Some(next) = child {
@@ -1203,6 +1230,32 @@ mod tests {
         assert_eq!(css("space-md"), "128px");
         assert_eq!(css("space-half"), "8px");
         assert_eq!(css("space-n"), "8px");
+    }
+
+    #[test]
+    fn malformed_pointers_and_ref_bombs_are_skipped() {
+        let mut doc = json!({
+            "a~2": {"$type": "color", "$value": "#ffffff"},
+            "brand": {"$type": "color", "$value": {"colorSpace": "srgb", "components": [1, 0, 0]}},
+            "esc": {"$type": "color", "$ref": "#/a~2/$value"},
+            "plus": {"$type": "color", "$value": {"colorSpace": "srgb",
+                "components": [{"$ref": "#/brand/$value/components/+0"}, 0, 0]}},
+            "zero": {"$type": "color", "$value": {"colorSpace": "srgb",
+                "components": [{"$ref": "#/brand/$value/components/00"}, 0, 0]}},
+            "opacity": {"$type": "number", "bomb": {"$ref": "#/$extensions/x/v30"}},
+        });
+        // Each level doubles the last, so v30 would expand to 2^30 values.
+        let mut levels = json!({"v0": 0});
+        for n in 1..=30 {
+            let prev = json!({"$ref": format!("#/$extensions/x/v{}", n - 1)});
+            levels[format!("v{n}")] = json!([prev, prev]);
+        }
+        doc["$extensions"] = json!({"x": levels});
+        let mut s = TokenSet::default();
+        let r = import(&mut s, &doc, None).unwrap();
+        let mut skipped: Vec<&str> = r.skipped.iter().map(|(p, _)| p.as_str()).collect();
+        skipped.sort_unstable();
+        assert_eq!(skipped, ["esc", "opacity.bomb", "plus", "zero"], "{r:?}");
     }
 
     #[test]
