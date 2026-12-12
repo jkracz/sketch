@@ -2874,7 +2874,15 @@ fn jsx_node(
         }
         _ => {
             // Vectors, lines, arrows, ink: inline SVG of just this node.
-            let svg = crate::io::svg::export(doc, Some(&[id]), None).unwrap_or_default();
+            let var = |n: &Node, prop| {
+                let t = tokens.get(n.tokens.get(&prop)?)?;
+                Some(format!("var({})", tokens.css_name(t)))
+            };
+            let vars = |n: &Node| crate::io::svg::ColorVars {
+                fill: var(n, TokenProp::Fill),
+                stroke: var(n, TokenProp::Stroke),
+            };
+            let svg = crate::io::svg::export_with_vars(doc, &[id], &vars).unwrap_or_default();
             let svg = svg
                 .lines()
                 .filter(|l| !l.starts_with("<?xml"))
@@ -3930,9 +3938,13 @@ impl Builder<'_, '_> {
         // Rebuild the opening tag with the final size so the importer scales the content.
         let body = raw.find('>').map_or("", |i| &raw[i + 1..]);
         let self_closing = raw[..raw.find('>').unwrap_or(0)].ends_with('/');
+        let attrs = html::open_tag_attrs(&raw);
         let mut open = String::from("<svg");
-        for (k, v) in &el.attrs {
-            if matches!(k.as_str(), "width" | "height" | "style" | "color") {
+        for (k, v) in &attrs {
+            if matches!(
+                k.to_ascii_lowercase().as_str(),
+                "width" | "height" | "style" | "color"
+            ) {
                 continue;
             }
             open += &format!(" {k}=\"{}\"", v.replace('"', "&quot;"));
@@ -3949,7 +3961,7 @@ impl Builder<'_, '_> {
             .filter(|c| !matches!(c.trim(), "currentColor" | "inherit"))
             .unwrap_or(colors.text());
         open += &format!(" color=\"{}\"", color.replace('"', "&quot;"));
-        if !el.attrs.iter().any(|(k, _)| k == "xmlns") {
+        if !attrs.iter().any(|(k, _)| k == "xmlns") {
             open += " xmlns=\"http://www.w3.org/2000/svg\"";
         }
         if let Some(w) = w {

@@ -1129,6 +1129,60 @@ fn gradient_stops_take_the_tokens_color_and_warn() {
 }
 
 #[test]
+fn svg_view_box_scales_and_offsets_the_icon() {
+    let arrow = "<path d=\"M4 4h16\"/>";
+    for (size, view_box, path) in [
+        ("width=\"48\" height=\"48\"", "0 0 24 24", arrow),
+        ("style=\"width: 48px; height: 48px\"", "0 0 24 24", arrow),
+        (
+            "width=\"48\" height=\"48\"",
+            "10 10 24 24",
+            "<path d=\"M14 14h16\"/>",
+        ),
+    ] {
+        let mut h = host();
+        let html = format!(
+            "<svg {size} viewBox=\"{view_box}\" fill=\"none\" stroke=\"#000\" stroke-width=\"2\">{path}</svg>"
+        );
+        let r = write_icon(&mut h, &html);
+        let frame = h.ed.doc.world_rect(node(&r["createdNodeIds"][0])).unwrap();
+        let p = paths(&h)[0];
+        let line = h.ed.doc.world_rect(p.id).unwrap();
+        assert_eq!((frame.w, frame.h), (48.0, 48.0), "{html}");
+        assert_eq!(p.style.stroke_width, 4.0, "{html}");
+        assert_eq!((line.x - frame.x, line.y - frame.y), (8.0, 8.0), "{html}");
+        assert_eq!(line.w, 32.0, "{html}");
+    }
+}
+
+#[test]
+fn get_jsx_prints_the_token_a_vector_color_follows() {
+    let mut h = host();
+    let r = write_icon(
+        &mut h,
+        "<div style=\"display: flex\"><svg width=\"24\" height=\"24\" fill=\"none\" stroke=\"var(--ink)\">\
+         <path d=\"M5 12h14\"/></svg><svg width=\"24\" height=\"24\" fill=\"#ff0000\">\
+         <rect width=\"5\" height=\"5\"/></svg></div>",
+    );
+    let jsx = call(&mut h, "get_jsx", json!({"nodeId": r["createdNodeIds"][0]}));
+    let jsx = jsx.as_str().unwrap();
+    assert!(jsx.contains("stroke=\"var(--ink)\""), "{jsx}");
+    assert!(jsx.contains("fill=\"#ff0000\""), "{jsx}");
+
+    let mut h = host();
+    let r = write_icon(&mut h, jsx);
+    assert!(r.get("warnings").is_none(), "{r}");
+    let stroke = |h: &exec::SessionHost| paths(h)[0].style.stroke.unwrap();
+    assert_eq!(stroke(&h), LIGHT);
+    call(
+        &mut h,
+        "update_styles",
+        json!({"updates": [{"nodeIds": [r["createdNodeIds"][0]], "styles": {"mode": "Dark"}}]}),
+    );
+    assert_eq!(stroke(&h), DARK);
+}
+
+#[test]
 fn text_follows_the_token_on_the_color_it_inherits() {
     let mut h = host();
     write_icon(

@@ -409,7 +409,8 @@ fn core_definitions() -> Vec<Value> {
         tool(
             "get_jsx",
             "JSX for a node and its descendants with inline styles (frames become flex divs, text \
-             becomes spans, vectors become inline SVG). Use it to export a design to code.",
+             becomes spans, vectors become inline SVG). Bound colors print as var(--token), on \
+             vectors too. Use it to export a design to code.",
             json!({
                 "nodeId": node_id("The node to convert."),
                 "format": {"type": "string", "enum": ["inline-styles", "tailwind"], "description": "Only inline styles are produced; \"tailwind\" is accepted for compatibility."},

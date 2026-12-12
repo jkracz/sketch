@@ -116,7 +116,7 @@ impl<'a> Parser<'a> {
         r[..n].to_string()
     }
 
-    /// Parse attributes up to `>`; returns (attrs, self_closing).
+    /// Parse attributes up to `>`, names as written; returns (attrs, self_closing).
     fn attrs(&mut self) -> (Vec<(String, String)>, bool) {
         let mut out = Vec::new();
         loop {
@@ -160,7 +160,7 @@ impl<'a> Parser<'a> {
                     self.pos += end;
                 }
             }
-            out.push((k.to_ascii_lowercase(), decode_entities(&v)));
+            out.push((k, decode_entities(&v)));
         }
     }
 
@@ -194,6 +194,17 @@ impl<'a> Parser<'a> {
             }
         }
     }
+}
+
+/// The attributes of the tag that opens `raw`, with names in the case they were written.
+/// SVG names such as `viewBox` are case sensitive.
+pub fn open_tag_attrs(raw: &str) -> Vec<(String, String)> {
+    let mut p = Parser { src: raw, pos: 0 };
+    if raw.starts_with('<') {
+        p.pos = 1;
+        p.name();
+    }
+    p.attrs().0
 }
 
 /// Parse an HTML fragment into a list of top-level nodes.
@@ -235,7 +246,10 @@ pub fn parse(src: &str) -> Vec<Html> {
             let start = p.pos;
             p.pos += 1;
             let tag = p.name().to_ascii_lowercase();
-            let (attrs, self_closing) = p.attrs();
+            let (mut attrs, self_closing) = p.attrs();
+            for (k, _) in &mut attrs {
+                k.make_ascii_lowercase();
+            }
             let mut el = Element {
                 tag: tag.clone(),
                 attrs,

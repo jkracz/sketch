@@ -3,7 +3,7 @@
 
 use crate::assets;
 use crate::geom::{Rect, v2};
-use crate::model::{BlendMode, Color, Document, EffectKind, NodeId, NodeKind, Stop};
+use crate::model::{BlendMode, Color, Document, EffectKind, Node, NodeId, NodeKind, Stop};
 use crate::render::draw::{self, DrawOp, PaintSpec};
 use crate::text;
 use std::fmt::Write;
@@ -40,6 +40,24 @@ fn color_attr(attr: &str, c: [f32; 4]) -> String {
             hex(c),
             n(c[3] as f64)
         )
+    }
+}
+
+/// CSS values, such as `var(--ink)`, to write in place of a node's top fill and stroke colors.
+/// Only for markup read inside Sketch, where the variables exist.
+#[derive(Default)]
+pub struct ColorVars {
+    pub fill: Option<String>,
+    pub stroke: Option<String>,
+}
+
+/// `attr` set to a CSS value; `opacity` is what the node's opacity adds on top of it.
+fn var_attr(attr: &str, value: &str, opacity: f64) -> String {
+    let value = esc(value);
+    if opacity >= 0.999 {
+        format!(" {attr}=\"{value}\"")
+    } else {
+        format!(" {attr}=\"{value}\" {attr}-opacity=\"{}\"", n(opacity))
     }
 }
 
@@ -122,6 +140,7 @@ fn painted(doc: &Document, roots: &[NodeId], effects: bool) -> Vec<Rect> {
 
 struct Writer<'a> {
     doc: &'a Document,
+    vars: Option<&'a dyn Fn(&Node) -> ColorVars>,
     out: String,
     defs: String,
     next_def: usize,
@@ -203,8 +222,10 @@ impl Writer<'_> {
         })
     }
 
-    fn ops(&mut self, ops: &[DrawOp], ind: &str) {
-        for op in ops {
+    fn ops(&mut self, ops: &[DrawOp], ind: &str, vars: &ColorVars, opacity: f64) {
+        // The top fill draws last.
+        let top_fill = ops.iter().rposition(|o| matches!(o, DrawOp::Fill { .. }));
+        for (i, op) in ops.iter().enumerate() {
             match op {
                 DrawOp::Fill {
                     path,
@@ -217,7 +238,10 @@ impl Writer<'_> {
                         ""
                     };
                     let d = path.to_svg();
-                    match self.fill_attr(paint) {
+                    let var = (vars.fill.as_deref())
+                        .filter(|_| Some(i) == top_fill && matches!(paint, PaintSpec::Solid(_)))
+                        .map(|v| var_attr("fill", v, opacity));
+                    match var.or_else(|| self.fill_attr(paint)) {
                         Some(fill) => {
                             let _ = writeln!(self.out, "{ind}<path d=\"{d}\"{fill}{rule}/>");
                         }
@@ -304,7 +328,10 @@ impl Writer<'_> {
                         self.out,
                         "{ind}<path d=\"{}\" fill=\"none\"{} stroke-width=\"{}\"{cap}{join}{dash}/>",
                         path.to_svg(),
-                        color_attr("stroke", *color),
+                        match &vars.stroke {
+                            Some(v) => var_attr("stroke", v, opacity),
+                            None => color_attr("stroke", *color),
+                        },
                         n(*width)
                     );
                 }
@@ -355,7 +382,8 @@ impl Writer<'_> {
             id.0
         );
         let d = draw::node_draw(nd, wr, op);
-        self.ops(&d.ops, &format!("{ind}  "));
+        let vars = self.vars.map(|f| f(nd)).unwrap_or_default();
+        self.ops(&d.ops, &format!("{ind}  "), &vars, op);
         if !nd.children.is_empty() {
             let clip = matches!(nd.kind, NodeKind::Frame { clip: true });
             if clip {
@@ -392,6 +420,16 @@ pub fn export(
     export_in(doc, &roots, b, background)
 }
 
+/// [`export`] of `roots`, writing the colors `vars` gives in place of the resolved ones.
+pub fn export_with_vars(
+    doc: &Document,
+    roots: &[NodeId],
+    vars: &dyn Fn(&Node) -> ColorVars,
+) -> Option<String> {
+    let b = export_bounds(doc, roots)?;
+    write(doc, roots, b, None, Some(vars))
+}
+
 /// Export `roots` into the view box `b`.
 pub fn export_in(
     doc: &Document,
@@ -399,8 +437,19 @@ pub fn export_in(
     b: Rect,
     background: Option<Color>,
 ) -> Option<String> {
+    write(doc, roots, b, background, None)
+}
+
+fn write(
+    doc: &Document,
+    roots: &[NodeId],
+    b: Rect,
+    background: Option<Color>,
+    vars: Option<&dyn Fn(&Node) -> ColorVars>,
+) -> Option<String> {
     let mut w = Writer {
         doc,
+        vars,
         out: String::new(),
         defs: String::new(),
         next_def: 0,
