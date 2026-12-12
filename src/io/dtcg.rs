@@ -332,15 +332,18 @@ fn follow(
     // The same hop with a different `rest` reads another part. A cap catches loops whose
     // `rest` grows on each pass.
     let key = format!("{s} {}", rest.join("/"));
-    if seen.contains(&key) || seen.len() >= 64 {
+    if seen.contains(&key) {
         return Err(format!("`$ref` \"{s}\" is circular."));
+    }
+    if seen.len() >= 64 {
+        return Err(format!("`$ref` \"{s}\" is more than 64 references deep."));
     }
     seen.push(key);
     if !rest.is_empty() && is_token(doc, &segs) {
         segs.push("$value".into());
     }
     segs.extend_from_slice(rest);
-    let v = walk(doc, doc, &segs, seen)?;
+    let v = walk(doc, doc, &segs, false, seen)?;
     seen.pop();
     Ok(v)
 }
@@ -351,6 +354,7 @@ fn walk(
     doc: &Value,
     cur: &Value,
     segs: &[String],
+    in_value: bool,
     seen: &mut Vec<String>,
 ) -> Result<Option<Value>, String> {
     if let Some(p) = alias_path(cur) {
@@ -360,7 +364,7 @@ fn walk(
     }
     let Some((seg, rest)) = segs.split_first() else {
         return match cur.get("$value") {
-            Some(v) => walk(doc, v, &[], seen),
+            Some(v) => walk(doc, v, &[], true, seen),
             None => inline(doc, cur, seen).map(Some),
         };
     };
@@ -369,13 +373,17 @@ fn walk(
         v => v.get(seg),
     };
     if let Some(next) = child {
-        return walk(doc, next, rest, seen);
+        return walk(doc, next, rest, in_value || seg == "$value", seen);
     }
     let Some(r) = cur.get("$ref") else {
         return Ok(None);
     };
-    // A `$ref` token's `$value` is the target. A `$ref` inside a value is the value.
-    follow(doc, r, if seg == "$value" { rest } else { segs }, seen)
+    // A `$ref` inside a value is the value. A `$ref` token holds it under `$value`.
+    match (in_value, seg == "$value") {
+        (true, _) => follow(doc, r, segs, seen),
+        (false, true) => follow(doc, r, rest, seen),
+        (false, false) => Ok(None),
+    }
 }
 
 fn collect(
@@ -1219,6 +1227,9 @@ mod tests {
             "outside": {"$ref": "other.tokens.json#/color/$value"},
             "part": {"$value": {"colorSpace": "srgb", "components": [{"$ref": "#/x/$value"}, 0, 0]}},
             "grow": {"$ref": "#/grow/$value/x"},
+            "hop": {"$ref": "#/part"},
+            "no-value-hop": {"$value": {"colorSpace": "srgb",
+                "components": [{"$ref": "#/hop/components/1"}, 0, 0]}},
             "no-value": {"$value": {"colorSpace": "srgb",
                 "components": [{"$ref": "#/part/components/1"}, 0, 0]}},
             "loop1": {"$value": {"colorSpace": "srgb",
@@ -1234,7 +1245,11 @@ mod tests {
         assert_eq!(
             skipped,
             [
-                ("grow", "`$ref` \"#/grow/$value/x\" is circular."),
+                (
+                    "grow",
+                    "`$ref` \"#/grow/$value/x\" is more than 64 references deep."
+                ),
+                ("hop", "`$ref` \"#/x/$value\" points to nothing."),
                 (
                     "loop1",
                     "`$ref` \"#/loop2/$value/components/0\" is circular."
@@ -1247,6 +1262,10 @@ mod tests {
                 (
                     "no-value",
                     "`$ref` \"#/part/components/1\" points to nothing."
+                ),
+                (
+                    "no-value-hop",
+                    "`$ref` \"#/hop/components/1\" points to nothing."
                 ),
                 (
                     "number",
