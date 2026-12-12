@@ -307,15 +307,31 @@ fn inline(doc: &Value, v: &Value, seen: &mut Vec<String>) -> Result<Value, Strin
 }
 
 fn deref(doc: &Value, r: &Value, seen: &mut Vec<String>) -> Result<Value, String> {
-    let segs = pointer(r)?;
+    let v = follow(doc, r, &[], seen)?;
+    v.ok_or(format!(
+        "`$ref` \"{}\" points to nothing.",
+        r.as_str().unwrap_or_default()
+    ))
+}
+
+/// Walk to what `r` points to, then on along `rest`. Expanding only the part `rest` selects
+/// keeps a value that refers into itself from looking circular.
+fn follow(
+    doc: &Value,
+    r: &Value,
+    rest: &[String],
+    seen: &mut Vec<String>,
+) -> Result<Option<Value>, String> {
+    let mut segs = pointer(r)?;
     let s = r.as_str().unwrap_or_default().to_string();
     if seen.contains(&s) {
         return Err(format!("`$ref` \"{s}\" is circular."));
     }
     seen.push(s);
+    segs.extend_from_slice(rest);
     let v = walk(doc, doc, &segs, seen)?;
-    let s = seen.pop().unwrap_or_default();
-    v.ok_or(format!("`$ref` \"{s}\" points to nothing."))
+    seen.pop();
+    Ok(v)
 }
 
 /// Follow `segs` from `cur`, stepping through the `$ref`s and `{path}` aliases on the way.
@@ -329,8 +345,7 @@ fn walk(
     if let Some(p) = alias_path(cur) {
         let esc = |s: &str| s.replace('~', "~0").replace('/', "~1");
         let p: Vec<String> = p.split('.').map(esc).collect();
-        let target = deref(doc, &json!(format!("#/{}/$value", p.join("/"))), seen)?;
-        return walk(doc, &target, segs, seen);
+        return follow(doc, &json!(format!("#/{}/$value", p.join("/"))), segs, seen);
     }
     let Some((seg, rest)) = segs.split_first() else {
         return match cur.get("$value") {
@@ -345,17 +360,14 @@ fn walk(
     if let Some(next) = child {
         return walk(doc, next, rest, seen);
     }
+    if let Some(v) = cur.get("$value") {
+        return walk(doc, v, segs, seen);
+    }
     let Some(r) = cur.get("$ref") else {
         return Ok(None);
     };
-    let target = deref(doc, r, seen)?;
     // A `$ref` token's `$value` is the target. A `$ref` inside a value is the value.
-    walk(
-        doc,
-        &target,
-        if seg == "$value" { rest } else { segs },
-        seen,
-    )
+    follow(doc, r, if seg == "$value" { rest } else { segs }, seen)
 }
 
 fn collect(
@@ -1164,6 +1176,9 @@ mod tests {
             "tint": {"$type": "color", "$value": {"colorSpace": "srgb",
                 "components": [0, {"$ref": "#/via/$value/components/0"},
                     {"$ref": "#/whole/$value/components/0"}]}},
+            "own": {"$type": "color", "$value": {"colorSpace": "srgb",
+                "components": [{"$ref": "#/own-via/$value/components/1"}, 1, 0]}},
+            "own-via": {"$type": "color", "$ref": "#/own"},
             "opacity": {"$type": "number", "a": {"$value": 0.5}, "b": {"$value": "{opacity.a}"}},
             "space": {"$type": "dimension",
                 "sm": {"$value": {"value": 8, "unit": "px"}},
@@ -1177,6 +1192,7 @@ mod tests {
         let css = |n: &str| s.css_value(s.by_css_name(n).unwrap());
         assert_eq!(css("via"), "var(--alias)");
         assert_eq!(css("tint"), "#00ffff");
+        assert_eq!(css("own"), "#ffff00");
         assert_eq!(css("space-md"), "128px");
         assert_eq!(css("space-half"), "8px");
         assert_eq!(css("space-n"), "8px");
