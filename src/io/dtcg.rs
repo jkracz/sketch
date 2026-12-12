@@ -264,6 +264,17 @@ fn pointer(r: &Value) -> Result<Vec<String>, String> {
         .collect())
 }
 
+/// True when `path` leads through groups to a token.
+fn is_token(doc: &Value, path: &[String]) -> bool {
+    // `$value` and other `$` keys lead into values.
+    let groups = path.iter().all(|s| s == "$root" || !s.starts_with('$'));
+    let token = (path.iter())
+        .try_fold(doc, |v, seg| v.get(seg))
+        .and_then(Value::as_object)
+        .is_some_and(|t| t.contains_key("$value") || t.contains_key("$ref"));
+    groups && token && !path.is_empty()
+}
+
 /// A token's value with `$ref` pointers resolved. A pointer to a whole token or its `$value`
 /// becomes a `{path}` alias, so the import keeps the link. A pointer into part of a value is
 /// replaced by what it points to.
@@ -275,13 +286,7 @@ fn token_value(doc: &Value, obj: &Map<String, Value>) -> Result<Value, String> {
     if let Some(r) = raw.get("$ref") {
         let segs = pointer(r)?;
         let path = segs.strip_suffix(&["$value".to_string()]).unwrap_or(&segs);
-        // Only groups lead to a token. `$value` and other `$` keys lead into values.
-        let groups = path.iter().all(|s| s == "$root" || !s.starts_with('$'));
-        let token = (path.iter())
-            .try_fold(doc, |v, seg| v.get(seg))
-            .and_then(Value::as_object)
-            .is_some_and(|t| t.contains_key("$value") || t.contains_key("$ref"));
-        if groups && token && !path.is_empty() {
+        if is_token(doc, path) {
             return Ok(json!(format!("{{{}}}", path.join("."))));
         }
     }
@@ -323,11 +328,17 @@ fn follow(
     seen: &mut Vec<String>,
 ) -> Result<Option<Value>, String> {
     let mut segs = pointer(r)?;
-    let s = r.as_str().unwrap_or_default().to_string();
-    if seen.contains(&s) {
+    let s = r.as_str().unwrap_or_default();
+    // The same hop with a different `rest` reads another part. A cap catches loops whose
+    // `rest` grows on each pass.
+    let key = format!("{s} {}", rest.join("/"));
+    if seen.contains(&key) || seen.len() >= 64 {
         return Err(format!("`$ref` \"{s}\" is circular."));
     }
-    seen.push(s);
+    seen.push(key);
+    if !rest.is_empty() && is_token(doc, &segs) {
+        segs.push("$value".into());
+    }
     segs.extend_from_slice(rest);
     let v = walk(doc, doc, &segs, seen)?;
     seen.pop();
@@ -359,9 +370,6 @@ fn walk(
     };
     if let Some(next) = child {
         return walk(doc, next, rest, seen);
-    }
-    if let Some(v) = cur.get("$value") {
-        return walk(doc, v, segs, seen);
     }
     let Some(r) = cur.get("$ref") else {
         return Ok(None);
@@ -1177,7 +1185,8 @@ mod tests {
                 "components": [0, {"$ref": "#/via/$value/components/0"},
                     {"$ref": "#/whole/$value/components/0"}]}},
             "own": {"$type": "color", "$value": {"colorSpace": "srgb",
-                "components": [{"$ref": "#/own-via/$value/components/1"}, 1, 0]}},
+                "components": [{"$ref": "#/own-via/$value/components/1"},
+                    {"$ref": "#/own-via/$value/components/2"}, 1]}},
             "own-via": {"$type": "color", "$ref": "#/own"},
             "opacity": {"$type": "number", "a": {"$value": 0.5}, "b": {"$value": "{opacity.a}"}},
             "space": {"$type": "dimension",
@@ -1192,7 +1201,7 @@ mod tests {
         let css = |n: &str| s.css_value(s.by_css_name(n).unwrap());
         assert_eq!(css("via"), "var(--alias)");
         assert_eq!(css("tint"), "#00ffff");
-        assert_eq!(css("own"), "#ffff00");
+        assert_eq!(css("own"), "#ffffff");
         assert_eq!(css("space-md"), "128px");
         assert_eq!(css("space-half"), "8px");
         assert_eq!(css("space-n"), "8px");
@@ -1209,6 +1218,9 @@ mod tests {
             "number": {"$ref": 5},
             "outside": {"$ref": "other.tokens.json#/color/$value"},
             "part": {"$value": {"colorSpace": "srgb", "components": [{"$ref": "#/x/$value"}, 0, 0]}},
+            "grow": {"$ref": "#/grow/$value/x"},
+            "no-value": {"$value": {"colorSpace": "srgb",
+                "components": [{"$ref": "#/part/components/1"}, 0, 0]}},
             "loop1": {"$value": {"colorSpace": "srgb",
                 "components": [{"$ref": "#/loop2/$value/components/0"}, 0, 0]}},
             "loop2": {"$value": {"colorSpace": "srgb",
@@ -1222,6 +1234,7 @@ mod tests {
         assert_eq!(
             skipped,
             [
+                ("grow", "`$ref` \"#/grow/$value/x\" is circular."),
                 (
                     "loop1",
                     "`$ref` \"#/loop2/$value/components/0\" is circular."
@@ -1231,6 +1244,10 @@ mod tests {
                     "`$ref` \"#/loop1/$value/components/0\" is circular."
                 ),
                 ("missing", "`$ref` \"#/nope/$value\" points to nothing."),
+                (
+                    "no-value",
+                    "`$ref` \"#/part/components/1\" points to nothing."
+                ),
                 (
                     "number",
                     "A `$ref` must be a string, like \"#/color/brand/$value\"."
