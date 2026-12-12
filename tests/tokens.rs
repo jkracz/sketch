@@ -1220,6 +1220,18 @@ fn get_jsx_keeps_equal_vector_colors_on_their_own_tokens() {
     ] {
         assert_eq!(jsx.matches(attr).count(), n, "{attr} in {jsx}");
     }
+
+    // An arrow doesn't draw its fill, so a head in the stroke color follows the stroke.
+    let arrow = call(
+        &mut h,
+        "create_shape",
+        json!({"type": "arrow", "points": [[0, 0], [100, 0]], "endHead": "triangle",
+               "styles": {"stroke": "var(--edge)", "backgroundColor": "#101010"}}),
+    );
+    let jsx = call(&mut h, "get_jsx", json!({"nodeId": arrow["id"]}));
+    let jsx = jsx.as_str().unwrap();
+    assert!(jsx.contains("fill=\"var(--edge)\""), "{jsx}");
+    assert!(!jsx.contains("#101010"), "{jsx}");
 }
 
 #[test]

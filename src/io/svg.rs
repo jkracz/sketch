@@ -396,7 +396,7 @@ impl Writer<'_> {
         let d = draw::node_draw(nd, wr, op);
         let vars = self.vars.map(|f| f(nd)).unwrap_or_default();
         let fill = match nd.style.fills.last() {
-            Some(Paint::Solid { color }) => Some(color.to_f32(op)),
+            Some(Paint::Solid { color }) if draw::is_area(nd) => Some(color.to_f32(op)),
             _ => None,
         };
         let paints = [
