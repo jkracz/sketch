@@ -2874,7 +2874,15 @@ fn jsx_node(
         }
         _ => {
             // Vectors, lines, arrows, ink: inline SVG of just this node.
-            let svg = crate::io::svg::export(doc, Some(&[id]), None).unwrap_or_default();
+            let var = |n: &Node, prop| {
+                let t = tokens.get(n.tokens.get(&prop)?)?;
+                Some(format!("var({})", tokens.css_name(t)))
+            };
+            let vars = |n: &Node| crate::io::svg::ColorVars {
+                fill: var(n, TokenProp::Fill),
+                stroke: var(n, TokenProp::Stroke),
+            };
+            let svg = crate::io::svg::export_with_vars(doc, &[id], &vars).unwrap_or_default();
             let svg = svg
                 .lines()
                 .filter(|l| !l.starts_with("<?xml"))
@@ -2891,7 +2899,7 @@ fn jsx_node(
                 pos.insert("filter".into(), json!(f));
             }
             out.push_str(&format!(
-                "{ind}<div data-name=\"{name}\" style={}>{}</div>\n",
+                "{ind}<div data-name=\"{name}\"{theme} style={}>{}</div>\n",
                 style_obj(&pos),
                 svg
             ));
@@ -3932,7 +3940,10 @@ impl Builder<'_, '_> {
         let self_closing = raw[..raw.find('>').unwrap_or(0)].ends_with('/');
         let mut open = String::from("<svg");
         for (k, v) in &el.attrs {
-            if matches!(k.as_str(), "width" | "height" | "style" | "color") {
+            if matches!(
+                k.to_ascii_lowercase().as_str(),
+                "width" | "height" | "style" | "color"
+            ) {
                 continue;
             }
             open += &format!(" {k}=\"{}\"", v.replace('"', "&quot;"));

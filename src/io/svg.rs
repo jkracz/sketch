@@ -3,7 +3,7 @@
 
 use crate::assets;
 use crate::geom::{Rect, v2};
-use crate::model::{BlendMode, Color, Document, EffectKind, NodeId, NodeKind, Stop};
+use crate::model::{BlendMode, Color, Document, EffectKind, Node, NodeId, NodeKind, Paint, Stop};
 use crate::render::draw::{self, DrawOp, PaintSpec};
 use crate::text;
 use std::fmt::Write;
@@ -40,6 +40,23 @@ fn color_attr(attr: &str, c: [f32; 4]) -> String {
             hex(c),
             n(c[3] as f64)
         )
+    }
+}
+
+/// CSS overrides for the top fill and stroke. The surrounding CSS must define any variables.
+#[derive(Default)]
+pub struct ColorVars {
+    pub fill: Option<String>,
+    pub stroke: Option<String>,
+}
+
+fn var_attr(attr: &str, value: &str, opacity: f64) -> String {
+    // The CSS value already carries the token's alpha.
+    let value = esc(value);
+    if opacity >= 0.999 {
+        format!(" {attr}=\"{value}\"")
+    } else {
+        format!(" {attr}=\"{value}\" {attr}-opacity=\"{}\"", n(opacity))
     }
 }
 
@@ -120,8 +137,11 @@ fn painted(doc: &Document, roots: &[NodeId], effects: bool) -> Vec<Rect> {
     rects
 }
 
+type Paints = [(Option<[f32; 4]>, Option<String>); 2];
+
 struct Writer<'a> {
     doc: &'a Document,
+    vars: Option<&'a dyn Fn(&Node) -> ColorVars>,
     out: String,
     defs: String,
     next_def: usize,
@@ -203,7 +223,19 @@ impl Writer<'_> {
         })
     }
 
-    fn ops(&mut self, ops: &[DrawOp], ind: &str) {
+    fn ops(&mut self, ops: &[DrawOp], ind: &str, paints: &Paints, opacity: f64) {
+        let var = |attr: &str, c: [f32; 4]| {
+            let [fill, stroke] = paints;
+            // Prefer the matching paint kind when colors tie. Arrowheads fill with the stroke;
+            // hatching strokes with the fill.
+            let order = if attr == "fill" {
+                [fill, stroke]
+            } else {
+                [stroke, fill]
+            };
+            let (_, v) = order.into_iter().find(|(pc, _)| *pc == Some(c))?;
+            Some(var_attr(attr, v.as_deref()?, opacity))
+        };
         for op in ops {
             match op {
                 DrawOp::Fill {
@@ -217,7 +249,11 @@ impl Writer<'_> {
                         ""
                     };
                     let d = path.to_svg();
-                    match self.fill_attr(paint) {
+                    let var = match paint {
+                        PaintSpec::Solid(c) => var("fill", *c),
+                        _ => None,
+                    };
+                    match var.or_else(|| self.fill_attr(paint)) {
                         Some(fill) => {
                             let _ = writeln!(self.out, "{ind}<path d=\"{d}\"{fill}{rule}/>");
                         }
@@ -304,7 +340,7 @@ impl Writer<'_> {
                         self.out,
                         "{ind}<path d=\"{}\" fill=\"none\"{} stroke-width=\"{}\"{cap}{join}{dash}/>",
                         path.to_svg(),
-                        color_attr("stroke", *color),
+                        var("stroke", *color).unwrap_or_else(|| color_attr("stroke", *color)),
                         n(*width)
                     );
                 }
@@ -355,7 +391,16 @@ impl Writer<'_> {
             id.0
         );
         let d = draw::node_draw(nd, wr, op);
-        self.ops(&d.ops, &format!("{ind}  "));
+        let vars = self.vars.map(|f| f(nd)).unwrap_or_default();
+        let fill = match nd.style.fills.last() {
+            Some(Paint::Solid { color }) if draw::is_area(nd) => Some(color.to_f32(op)),
+            _ => None,
+        };
+        let paints = [
+            (fill, vars.fill),
+            (nd.style.stroke.map(|c| c.to_f32(op)), vars.stroke),
+        ];
+        self.ops(&d.ops, &format!("{ind}  "), &paints, op);
         if !nd.children.is_empty() {
             let clip = matches!(nd.kind, NodeKind::Frame { clip: true });
             if clip {
@@ -392,6 +437,16 @@ pub fn export(
     export_in(doc, &roots, b, background)
 }
 
+/// Export SVG markup with CSS overrides for bound colors and resolved colors for the rest.
+pub fn export_with_vars(
+    doc: &Document,
+    roots: &[NodeId],
+    vars: &dyn Fn(&Node) -> ColorVars,
+) -> Option<String> {
+    let b = export_bounds(doc, roots)?;
+    write(doc, roots, b, None, Some(vars))
+}
+
 /// Export `roots` into the view box `b`.
 pub fn export_in(
     doc: &Document,
@@ -399,8 +454,19 @@ pub fn export_in(
     b: Rect,
     background: Option<Color>,
 ) -> Option<String> {
+    write(doc, roots, b, background, None)
+}
+
+fn write(
+    doc: &Document,
+    roots: &[NodeId],
+    b: Rect,
+    background: Option<Color>,
+    vars: Option<&dyn Fn(&Node) -> ColorVars>,
+) -> Option<String> {
     let mut w = Writer {
         doc,
+        vars,
         out: String::new(),
         defs: String::new(),
         next_def: 0,

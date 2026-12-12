@@ -160,7 +160,7 @@ impl<'a> Parser<'a> {
                     self.pos += end;
                 }
             }
-            out.push((k.to_ascii_lowercase(), decode_entities(&v)));
+            out.push((k, decode_entities(&v)));
         }
     }
 
@@ -235,7 +235,11 @@ pub fn parse(src: &str) -> Vec<Html> {
             let start = p.pos;
             p.pos += 1;
             let tag = p.name().to_ascii_lowercase();
-            let (attrs, self_closing) = p.attrs();
+            let (mut attrs, self_closing) = p.attrs();
+            // Preserve SVG attribute case for usvg, including `viewBox`.
+            if tag != "svg" {
+                attrs.iter_mut().for_each(|(k, _)| k.make_ascii_lowercase());
+            }
             let mut el = Element {
                 tag: tag.clone(),
                 attrs,
