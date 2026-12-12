@@ -257,7 +257,9 @@ other sizes are `dimension`, and line height and opacity are `number`. Sketch ke
 type, other modes' values, the exact name and aliases to tokens left out of the file under
 `$extensions["sketch-rs"]`, so a file
 exported here imports back unchanged. On import, group paths join with `-`
-(`color.brand.500` becomes `--color-brand-500`). A token with the same type and CSS name as an
+(`color.brand.500` becomes `--color-brand-500`). A `$ref` JSON Pointer to a whole token in the
+same file (`#/color/brand/$value`) imports as an alias, and one into part of a value copies that
+part. A token with the same type and CSS name as an
 existing one updates it, so importing a changed file again syncs it. A `dimension` takes its
 type from its name (radius, font size, letter spacing...) and is spacing otherwise. A `number`
 needs a name that says line height, opacity or font weight. Shadow, typography and other
