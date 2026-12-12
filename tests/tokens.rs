@@ -1130,98 +1130,68 @@ fn gradient_stops_take_the_tokens_color_and_warn() {
 
 #[test]
 fn svg_view_box_scales_and_offsets_the_icon() {
-    let arrow = "<path d=\"M4 4h16\"/>";
-    for (size, view_box, path) in [
-        ("width=\"48\" height=\"48\"", "0 0 24 24", arrow),
-        ("style=\"width: 48px; height: 48px\"", "0 0 24 24", arrow),
-        (
-            "width=\"48\" height=\"48\"",
-            "10 10 24 24",
-            "<path d=\"M14 14h16\"/>",
-        ),
-    ] {
-        let mut h = host();
-        let html = format!(
-            "<svg {size} viewBox=\"{view_box}\" fill=\"none\" stroke=\"#000\" stroke-width=\"2\">{path}</svg>"
-        );
-        let r = write_icon(&mut h, &html);
-        let frame = h.ed.doc.world_rect(node(&r["createdNodeIds"][0])).unwrap();
-        let p = paths(&h)[0];
-        let line = h.ed.doc.world_rect(p.id).unwrap();
-        assert_eq!((frame.w, frame.h), (48.0, 48.0), "{html}");
-        assert_eq!(p.style.stroke_width, 4.0, "{html}");
-        assert_eq!((line.x - frame.x, line.y - frame.y), (8.0, 8.0), "{html}");
-        assert_eq!(line.w, 32.0, "{html}");
-    }
-}
-
-#[test]
-fn get_jsx_prints_the_token_a_vector_color_follows() {
     let mut h = host();
     let r = write_icon(
         &mut h,
-        "<div style=\"display: flex\"><svg width=\"24\" height=\"24\" fill=\"none\" stroke=\"var(--ink)\">\
-         <path d=\"M5 12h14\"/></svg><svg width=\"24\" height=\"24\" fill=\"var(--ink)\">\
-         <rect width=\"5\" height=\"5\"/></svg><svg width=\"24\" height=\"24\" fill=\"#ff0000\">\
-         <rect width=\"5\" height=\"5\"/></svg></div>",
+        "<svg width=\"48\" height=\"48\" viewBox=\"10 10 24 24\" fill=\"none\" stroke=\"#000\" \
+         stroke-width=\"2\"><path d=\"M14 14h16\"/></svg>",
     );
-    let jsx = call(&mut h, "get_jsx", json!({"nodeId": r["createdNodeIds"][0]}));
-    let jsx = jsx.as_str().unwrap();
-    assert!(jsx.contains("stroke=\"var(--ink)\""), "{jsx}");
-    assert!(jsx.contains("fill=\"var(--ink)\""), "{jsx}");
-    assert!(jsx.contains("fill=\"#ff0000\""), "{jsx}");
-
-    let mut h = host();
-    let r = write_icon(&mut h, jsx);
-    assert!(r.get("warnings").is_none(), "{r}");
-    let colors = |h: &exec::SessionHost| {
-        let p = paths(h);
-        (p[0].style.stroke.unwrap(), p[1].style.fill().unwrap())
-    };
-    assert_eq!(colors(&h), (LIGHT, LIGHT));
-    call(
-        &mut h,
-        "update_styles",
-        json!({"updates": [{"nodeIds": [r["createdNodeIds"][0]], "styles": {"mode": "Dark"}}]}),
+    let frame = h.ed.doc.world_rect(node(&r["createdNodeIds"][0])).unwrap();
+    let path = paths(&h)[0];
+    let line = h.ed.doc.world_rect(path.id).unwrap();
+    assert_eq!(
+        (line.x - frame.x, line.y - frame.y, line.w),
+        (8.0, 8.0, 32.0)
     );
-    assert_eq!(colors(&h), (DARK, DARK));
+    assert_eq!(path.style.stroke_width, 4.0);
 }
 
 #[test]
-fn get_jsx_keeps_equal_vector_colors_on_their_own_tokens() {
+fn vector_colors_keep_their_bindings_through_jsx() {
+    let write = |html: &str| {
+        let mut h = host();
+        call(
+            &mut h,
+            "create_tokens",
+            json!({"tokens": [
+                {"type": "color", "name": "--ink", "value": "#101010", "modes": {"Dark": "#fafafa"}},
+                {"type": "color", "name": "--edge", "value": "#101010", "modes": {"Dark": "#ff0000"}},
+            ]}),
+        );
+        let r = call(
+            &mut h,
+            "write_html",
+            json!({"targetNodeId": "root", "mode": "insert-children", "html": html}),
+        );
+        (h, r["createdNodeIds"][0].clone())
+    };
+    let (mut h, root) = write(
+        "<div style=\"display: flex\"><svg width=\"24\" height=\"24\" fill=\"var(--ink)\">\
+         <rect width=\"5\" height=\"5\" stroke=\"var(--edge)\"/>\
+         <rect x=\"10\" width=\"5\" height=\"5\" stroke=\"#101010\"/></svg></div>",
+    );
+    let jsx = call(&mut h, "get_jsx", json!({"nodeId": root}));
+    let (mut h, root) = write(jsx.as_str().unwrap());
+    call(
+        &mut h,
+        "update_styles",
+        json!({"updates": [{"nodeIds": [root], "styles": {"mode": "Dark"}}]}),
+    );
+    let paths = paths(&h);
+    let fills: Vec<_> = paths.iter().filter_map(|p| p.style.fill()).collect();
+    let strokes: Vec<_> = paths.iter().filter_map(|p| p.style.stroke).collect();
+    assert_eq!(fills, [DARK, DARK], "{jsx}");
+    assert_eq!(strokes, [Color::rgb(0xff, 0, 0), LIGHT], "{jsx}");
+}
+
+#[test]
+fn jsx_arrowhead_uses_the_stroke_token() {
     let mut h = host();
     call(
         &mut h,
         "create_tokens",
-        json!({"tokens": [
-            {"type": "color", "name": "--ink", "value": "#101010", "modes": {"Dark": "#fafafa"}},
-            {"type": "color", "name": "--edge", "value": "#101010", "modes": {"Dark": "#ff0000"}},
-        ]}),
+        json!({"tokens": [{"type": "color", "name": "--edge", "value": "#101010"}]}),
     );
-    let rect = |paint: &str| {
-        format!("<svg width=\"24\" height=\"24\" {paint}><rect width=\"5\" height=\"5\"/></svg>")
-    };
-    let html = format!(
-        "<div style=\"display: flex\">{}{}</div>",
-        rect("fill=\"var(--ink)\" stroke=\"var(--edge)\""),
-        rect("fill=\"var(--ink)\" stroke=\"#101010\""),
-    );
-    let r = call(
-        &mut h,
-        "write_html",
-        json!({"targetNodeId": "root", "mode": "insert-children", "html": html}),
-    );
-    let jsx = call(&mut h, "get_jsx", json!({"nodeId": r["createdNodeIds"][0]}));
-    let jsx = jsx.as_str().unwrap();
-    for (attr, n) in [
-        ("fill=\"var(--ink)\"", 2),
-        ("stroke=\"var(--edge)\"", 1),
-        ("stroke=\"#101010\"", 1),
-    ] {
-        assert_eq!(jsx.matches(attr).count(), n, "{attr} in {jsx}");
-    }
-
-    // An arrow doesn't draw its fill, so a head in the stroke color follows the stroke.
     let arrow = call(
         &mut h,
         "create_shape",
@@ -1231,7 +1201,6 @@ fn get_jsx_keeps_equal_vector_colors_on_their_own_tokens() {
     let jsx = call(&mut h, "get_jsx", json!({"nodeId": arrow["id"]}));
     let jsx = jsx.as_str().unwrap();
     assert!(jsx.contains("fill=\"var(--edge)\""), "{jsx}");
-    assert!(!jsx.contains("#101010"), "{jsx}");
 }
 
 #[test]

@@ -116,7 +116,7 @@ impl<'a> Parser<'a> {
         r[..n].to_string()
     }
 
-    /// Parse attributes up to `>`, names as written; returns (attrs, self_closing).
+    /// Parse attributes up to `>`; returns (attrs, self_closing).
     fn attrs(&mut self) -> (Vec<(String, String)>, bool) {
         let mut out = Vec::new();
         loop {
@@ -236,7 +236,7 @@ pub fn parse(src: &str) -> Vec<Html> {
             p.pos += 1;
             let tag = p.name().to_ascii_lowercase();
             let (mut attrs, self_closing) = p.attrs();
-            // SVG names such as `viewBox` are case sensitive.
+            // Preserve SVG attribute case for usvg, including `viewBox`.
             if tag != "svg" {
                 attrs.iter_mut().for_each(|(k, _)| k.make_ascii_lowercase());
             }

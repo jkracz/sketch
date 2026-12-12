@@ -43,16 +43,15 @@ fn color_attr(attr: &str, c: [f32; 4]) -> String {
     }
 }
 
-/// CSS values, such as `var(--ink)`, to write in place of a node's top fill and stroke colors.
-/// Only for markup read inside Sketch, where the variables exist.
+/// CSS overrides for the top fill and stroke. The surrounding CSS must define any variables.
 #[derive(Default)]
 pub struct ColorVars {
     pub fill: Option<String>,
     pub stroke: Option<String>,
 }
 
-/// `attr` set to a CSS value; `opacity` is what the node's opacity adds on top of it.
 fn var_attr(attr: &str, value: &str, opacity: f64) -> String {
+    // The CSS value already carries the token's alpha.
     let value = esc(value);
     if opacity >= 0.999 {
         format!(" {attr}=\"{value}\"")
@@ -138,7 +137,6 @@ fn painted(doc: &Document, roots: &[NodeId], effects: bool) -> Vec<Rect> {
     rects
 }
 
-/// The drawn top fill and stroke colors of a node, each with its CSS value.
 type Paints = [(Option<[f32; 4]>, Option<String>); 2];
 
 struct Writer<'a> {
@@ -225,12 +223,11 @@ impl Writer<'_> {
         })
     }
 
-    /// `paints` pairs the node's drawn fill and stroke colors with the values to write for them.
-    /// An op takes the value of the paint its color came from, trying its own kind first: an
-    /// arrowhead fills with the stroke color, and hatching strokes with the fill color.
     fn ops(&mut self, ops: &[DrawOp], ind: &str, paints: &Paints, opacity: f64) {
         let var = |attr: &str, c: [f32; 4]| {
             let [fill, stroke] = paints;
+            // Prefer the matching paint kind when colors tie. Arrowheads fill with the stroke;
+            // hatching strokes with the fill.
             let order = if attr == "fill" {
                 [fill, stroke]
             } else {
@@ -440,7 +437,7 @@ pub fn export(
     export_in(doc, &roots, b, background)
 }
 
-/// [`export`] of `roots`, writing the colors `vars` gives in place of the resolved ones.
+/// Export SVG markup with CSS overrides for bound colors and resolved colors for the rest.
 pub fn export_with_vars(
     doc: &Document,
     roots: &[NodeId],
