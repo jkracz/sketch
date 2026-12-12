@@ -1161,25 +1161,30 @@ fn get_jsx_prints_the_token_a_vector_color_follows() {
     let r = write_icon(
         &mut h,
         "<div style=\"display: flex\"><svg width=\"24\" height=\"24\" fill=\"none\" stroke=\"var(--ink)\">\
-         <path d=\"M5 12h14\"/></svg><svg width=\"24\" height=\"24\" fill=\"#ff0000\">\
+         <path d=\"M5 12h14\"/></svg><svg width=\"24\" height=\"24\" fill=\"var(--ink)\">\
+         <rect width=\"5\" height=\"5\"/></svg><svg width=\"24\" height=\"24\" fill=\"#ff0000\">\
          <rect width=\"5\" height=\"5\"/></svg></div>",
     );
     let jsx = call(&mut h, "get_jsx", json!({"nodeId": r["createdNodeIds"][0]}));
     let jsx = jsx.as_str().unwrap();
     assert!(jsx.contains("stroke=\"var(--ink)\""), "{jsx}");
+    assert!(jsx.contains("fill=\"var(--ink)\""), "{jsx}");
     assert!(jsx.contains("fill=\"#ff0000\""), "{jsx}");
 
     let mut h = host();
     let r = write_icon(&mut h, jsx);
     assert!(r.get("warnings").is_none(), "{r}");
-    let stroke = |h: &exec::SessionHost| paths(h)[0].style.stroke.unwrap();
-    assert_eq!(stroke(&h), LIGHT);
+    let colors = |h: &exec::SessionHost| {
+        let p = paths(h);
+        (p[0].style.stroke.unwrap(), p[1].style.fill().unwrap())
+    };
+    assert_eq!(colors(&h), (LIGHT, LIGHT));
     call(
         &mut h,
         "update_styles",
         json!({"updates": [{"nodeIds": [r["createdNodeIds"][0]], "styles": {"mode": "Dark"}}]}),
     );
-    assert_eq!(stroke(&h), DARK);
+    assert_eq!(colors(&h), (DARK, DARK));
 }
 
 #[test]

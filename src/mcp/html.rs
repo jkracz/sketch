@@ -196,17 +196,6 @@ impl<'a> Parser<'a> {
     }
 }
 
-/// The attributes of the tag that opens `raw`, with names in the case they were written.
-/// SVG names such as `viewBox` are case sensitive.
-pub fn open_tag_attrs(raw: &str) -> Vec<(String, String)> {
-    let mut p = Parser { src: raw, pos: 0 };
-    if raw.starts_with('<') {
-        p.pos = 1;
-        p.name();
-    }
-    p.attrs().0
-}
-
 /// Parse an HTML fragment into a list of top-level nodes.
 pub fn parse(src: &str) -> Vec<Html> {
     let mut p = Parser { src, pos: 0 };
@@ -247,8 +236,9 @@ pub fn parse(src: &str) -> Vec<Html> {
             p.pos += 1;
             let tag = p.name().to_ascii_lowercase();
             let (mut attrs, self_closing) = p.attrs();
-            for (k, _) in &mut attrs {
-                k.make_ascii_lowercase();
+            // SVG names such as `viewBox` are case sensitive.
+            if tag != "svg" {
+                attrs.iter_mut().for_each(|(k, _)| k.make_ascii_lowercase());
             }
             let mut el = Element {
                 tag: tag.clone(),

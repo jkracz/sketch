@@ -43,13 +43,9 @@ fn color_attr(attr: &str, c: [f32; 4]) -> String {
     }
 }
 
-/// CSS values, such as `var(--ink)`, to write in place of a node's top fill and stroke colors.
-/// Only for markup read inside Sketch, where the variables exist.
-#[derive(Default)]
-pub struct ColorVars {
-    pub fill: Option<String>,
-    pub stroke: Option<String>,
-}
+/// A node's colors and the CSS values, such as `var(--ink)`, to write in their place. Only for
+/// markup read inside Sketch, where the variables exist.
+pub type ColorVars = Vec<(Color, String)>;
 
 /// `attr` set to a CSS value; `opacity` is what the node's opacity adds on top of it.
 fn var_attr(attr: &str, value: &str, opacity: f64) -> String {
@@ -222,10 +218,14 @@ impl Writer<'_> {
         })
     }
 
-    fn ops(&mut self, ops: &[DrawOp], ind: &str, vars: &ColorVars, opacity: f64) {
-        // The top fill draws last.
-        let top_fill = ops.iter().rposition(|o| matches!(o, DrawOp::Fill { .. }));
-        for (i, op) in ops.iter().enumerate() {
+    /// `vars` pairs drawn colors with the values to write for them. Matching by color keeps the
+    /// value with its paint when a stroke color fills an arrowhead or a fill color hatches.
+    fn ops(&mut self, ops: &[DrawOp], ind: &str, vars: &[([f32; 4], String)], opacity: f64) {
+        let var = |attr: &str, c: [f32; 4]| {
+            let (_, v) = vars.iter().find(|(vc, _)| *vc == c)?;
+            Some(var_attr(attr, v, opacity))
+        };
+        for op in ops {
             match op {
                 DrawOp::Fill {
                     path,
@@ -238,9 +238,10 @@ impl Writer<'_> {
                         ""
                     };
                     let d = path.to_svg();
-                    let var = (vars.fill.as_deref())
-                        .filter(|_| Some(i) == top_fill && matches!(paint, PaintSpec::Solid(_)))
-                        .map(|v| var_attr("fill", v, opacity));
+                    let var = match paint {
+                        PaintSpec::Solid(c) => var("fill", *c),
+                        _ => None,
+                    };
                     match var.or_else(|| self.fill_attr(paint)) {
                         Some(fill) => {
                             let _ = writeln!(self.out, "{ind}<path d=\"{d}\"{fill}{rule}/>");
@@ -328,10 +329,7 @@ impl Writer<'_> {
                         self.out,
                         "{ind}<path d=\"{}\" fill=\"none\"{} stroke-width=\"{}\"{cap}{join}{dash}/>",
                         path.to_svg(),
-                        match &vars.stroke {
-                            Some(v) => var_attr("stroke", v, opacity),
-                            None => color_attr("stroke", *color),
-                        },
+                        var("stroke", *color).unwrap_or_else(|| color_attr("stroke", *color)),
                         n(*width)
                     );
                 }
@@ -382,7 +380,9 @@ impl Writer<'_> {
             id.0
         );
         let d = draw::node_draw(nd, wr, op);
-        let vars = self.vars.map(|f| f(nd)).unwrap_or_default();
+        let vars: Vec<_> = (self.vars.map(|f| f(nd)).unwrap_or_default().into_iter())
+            .map(|(c, v)| (c.to_f32(op), v))
+            .collect();
         self.ops(&d.ops, &format!("{ind}  "), &vars, op);
         if !nd.children.is_empty() {
             let clip = matches!(nd.kind, NodeKind::Frame { clip: true });
