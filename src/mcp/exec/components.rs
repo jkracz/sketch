@@ -323,12 +323,8 @@ pub(super) fn apply_props(
         else {
             continue;
         };
-        let doc = tx.doc();
-        let layers: Vec<NodeId> = (doc.subtree(root).into_iter())
-            .filter(|id| {
-                (doc.get(*id).and_then(|n| n.instance.as_ref()))
-                    .is_some_and(|l| d.layers.contains(&l.main))
-            })
+        let layers: Vec<NodeId> = (bound_layers(tx.doc(), root, d).into_iter())
+            .map(|n| n.id)
             .collect();
         for id in layers {
             match d.kind {
@@ -346,6 +342,22 @@ pub(super) fn apply_props(
     Ok(())
 }
 
+/// The layers of instance `root` that property `d` sets: those that follow `d`'s layers in
+/// the root's own main, not a same-numbered layer of another component placed inside it.
+fn bound_layers<'a>(doc: &'a Document, root: NodeId, d: &PropDef) -> Vec<&'a Node> {
+    let source = |n: &Node| (n.instance.as_ref()).map(|l| (l.page.clone(), l.component.clone()));
+    let Some(own) = doc.get(root).and_then(source) else {
+        return Vec::new();
+    };
+    (doc.subtree(root).into_iter())
+        .filter_map(|id| doc.get(id))
+        .filter(|n| {
+            (n.instance.as_ref()).is_some_and(|l| d.layers.contains(&l.main))
+                && source(n).as_ref() == Some(&own)
+        })
+        .collect()
+}
+
 /// An instance root's property values, by name.
 pub(super) fn instance_props(ed: &Editor, page: usize, id: NodeId) -> Option<Value> {
     let doc = ed.page_doc(page);
@@ -359,11 +371,7 @@ pub(super) fn instance_props(ed: &Editor, page: usize, id: NodeId) -> Option<Val
         return None;
     }
     let current = r.set[r.current].node(ed);
-    let layer = |d: &PropDef| {
-        (doc.subtree(id).into_iter())
-            .filter_map(|s| doc.get(s))
-            .find(|s| (s.instance.as_ref()).is_some_and(|l| d.layers.contains(&l.main)))
-    };
+    let layer = |d: &PropDef| bound_layers(doc, id, d).into_iter().next();
     let mut out = Map::new();
     for d in &defs {
         let v = match d.kind {
@@ -863,13 +871,9 @@ pub(super) fn set_instance_properties(ed: &mut Editor, a: &Args) -> ToolResult {
                     {
                         continue;
                     }
-                    let set = (doc.subtree(id).into_iter())
-                        .filter_map(|s| doc.get(s))
-                        .find(|s| {
-                            (s.instance.as_ref()).is_some_and(|l| {
-                                d.layers.contains(&l.main) && l.overrides.iter().any(|o| o == key)
-                            })
-                        });
+                    let set = (bound_layers(doc, id, &d).into_iter()).find(|s| {
+                        (s.instance.as_ref()).is_some_and(|l| l.overrides.iter().any(|o| o == key))
+                    });
                     let value = set.and_then(|s| match d.kind {
                         PropKind::Text => s.kind.text().cloned(),
                         _ => Some(s.visible.to_string()),
@@ -1084,8 +1088,9 @@ fn prop_edits(ed: &Editor, a: &Args, page: usize, ids: &[NodeId]) -> Result<Prop
                         n.kind.type_name()
                     ));
                 }
-                let other = (out.binds.iter())
-                    .find(|(b, k, n)| *b == id && *k == kind && n.as_deref() != Some(name));
+                let other = (out.binds.iter()).find(|(b, k, n)| {
+                    *b == id && *k == kind && n.is_some() && n.as_deref() != Some(name)
+                });
                 if let Some((_, _, Some(o))) = other {
                     return Err(format!(
                         "`{}` can't be both `{o}` and `{name}`: a layer has one {} property",
