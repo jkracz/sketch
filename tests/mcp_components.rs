@@ -286,3 +286,60 @@ fn a_root_instance_goes_to_free_space_not_onto_its_main() {
     );
     assert!(!a.intersects(&b), "{a:?} overlaps {b:?}");
 }
+
+#[test]
+fn repeated_rows_in_one_write_suggest_a_component() {
+    let mut h = host();
+    let row = "<div style=\"display:flex;gap:8px;padding:12px;background:#f4f4f5;\
+               border-radius:6px\"><p style=\"font-weight:600\">Row</p><p>Detail</p></div>";
+    let rows: String = (1..=5)
+        .map(|i| row.replace("Row", &format!("Row {i}")))
+        .collect();
+    let w = write(
+        &mut h,
+        "root",
+        &format!("<div style=\"display:flex;flex-direction:column\">{rows}</div>"),
+    );
+    let list = h.ed.doc.get(num(&w["createdNodeIds"][0])).unwrap();
+    assert_eq!(list.children.len(), 5, "hints don't change what gets built");
+    let hints = w["componentHints"].as_array().expect("a hint for the rows");
+    assert_eq!(hints.len(), 1, "{w}");
+    let named: Vec<NodeId> = (hints[0]["nodeIds"].as_array().unwrap().iter())
+        .map(num)
+        .collect();
+    assert_eq!(named, list.children, "{w}");
+    assert!(
+        hints[0]["hint"]
+            .as_str()
+            .unwrap()
+            .contains("create_component"),
+        "{w}"
+    );
+}
+
+#[test]
+fn one_off_layers_and_placed_instances_get_no_component_hint() {
+    let mut h = host();
+    let (_, artboard) = kit(&mut h);
+    let two = write(
+        &mut h,
+        &artboard,
+        "<div style=\"display:flex\"><div style=\"padding:4px\"><p>A</p></div>\
+         <div style=\"padding:4px\"><p>B</p></div></div>",
+    );
+    assert!(two.get("componentHints").is_none(), "{two}");
+    let mixed = write(
+        &mut h,
+        &artboard,
+        "<div style=\"display:flex\"><div style=\"padding:4px\"><p>A</p></div>\
+         <div style=\"padding:6px\"><p>B</p></div><div style=\"padding:8px\"><p>C</p></div></div>",
+    );
+    assert!(mixed.get("componentHints").is_none(), "{mixed}");
+    let placed = write(
+        &mut h,
+        &artboard,
+        &"<x-sketch-instance component=\"Button/Primary\"/>".repeat(4),
+    );
+    assert_eq!(placed["instances"].as_array().unwrap().len(), 4);
+    assert!(placed.get("componentHints").is_none(), "{placed}");
+}
