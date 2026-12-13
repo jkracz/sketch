@@ -280,7 +280,7 @@ fn index(seg: &str) -> Option<usize> {
 #[derive(Default)]
 struct Refs {
     /// Hops still open, each with the rest of its pointer.
-    stack: Vec<String>,
+    stack: Vec<(String, Vec<String>)>,
     /// Every hop, to bound files whose refs multiply.
     hops: usize,
 }
@@ -347,7 +347,7 @@ fn follow(
     let s = r.as_str().unwrap_or_default();
     // The same hop with a different `rest` reads another part. A cap catches loops whose
     // `rest` grows on each pass.
-    let key = format!("{s} {}", rest.join("/"));
+    let key = (s.to_string(), rest.to_vec());
     if seen.stack.contains(&key) {
         return Err(format!("`$ref` \"{s}\" is circular."));
     }
