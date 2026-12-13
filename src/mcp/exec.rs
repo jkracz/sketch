@@ -4325,6 +4325,7 @@ fn write_html(ed: &mut Editor, a: &Args) -> ToolResult {
                 local: &local,
             };
             let flex = parent.layout.is_some();
+            let kept: HashSet<NodeId> = b.tx.doc().children(parent_id).iter().copied().collect();
             let made = b.nodes(&tree, &inherited, &parent, &mut index, flex);
             // Root-level content without a position goes where the replaced node was, or
             // into free space.
@@ -4348,7 +4349,12 @@ fn write_html(ed: &mut Editor, a: &Args) -> ToolResult {
                 }
             }
             relayout(b.tx, parent_id.or(made.first().copied()));
-            let found = hints::find(b.tx.doc(), &tokens, &made);
+            // Every new sibling, as <body> lists only its first child in `made`.
+            let new: Vec<NodeId> = (b.tx.doc().children(parent_id).iter())
+                .filter(|c| !kept.contains(c))
+                .copied()
+                .collect();
+            let found = hints::find(b.tx.doc(), &tokens, &new);
             let (ig, w) = (b.ignored, b.warnings);
             (made, ig, w, b.instances, found)
         })
@@ -4382,7 +4388,9 @@ fn write_html(ed: &mut Editor, a: &Args) -> ToolResult {
         );
     }
     if !found.is_empty() {
-        v["componentHints"] = hints::to_json(&found, &ed.tokens, |id| node_key(ed, page, id));
+        let local = |name: &str| !matches!(components::find_main(ed, name), Ok(None));
+        v["componentHints"] =
+            hints::to_json(&found, &ed.tokens, local, |id| node_key(ed, page, id));
     }
     text(v)
 }

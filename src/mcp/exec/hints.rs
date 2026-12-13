@@ -199,8 +199,14 @@ fn walk(doc: &Document, siblings: &[NodeId], systems: &[(&str, Tree)], out: &mut
     }
 }
 
-/// The hints as the result lists them. `key` gives a node's id for the agent.
-pub(super) fn to_json(hints: &[Hint], tokens: &TokenSet, key: impl Fn(NodeId) -> String) -> Value {
+/// The hints as the result lists them. `local` says whether a name finds one of the file's
+/// own components, which write_html picks first; `key` gives a node's id for the agent.
+pub(super) fn to_json(
+    hints: &[Hint],
+    tokens: &TokenSet,
+    local: impl Fn(&str) -> bool,
+    key: impl Fn(NodeId) -> String,
+) -> Value {
     let list = |ids: &[NodeId]| ids.iter().map(|id| key(*id)).collect::<Vec<_>>();
     let v: Vec<Value> = (hints.iter())
         .filter_map(|h| match h {
@@ -218,9 +224,11 @@ pub(super) fn to_json(hints: &[Hint], tokens: &TokenSet, key: impl Fn(NodeId) ->
                 let c = tokens.component(id)?;
                 let system = tokens.system(&c.system)?;
                 let name = format!("{}/{}", system.name, c.name);
-                // The name works unless another component claims it; the id always does.
+                // The name works unless another component claims it or it needs escaping;
+                // the id always does.
+                let plain = !name.contains(['"', '&', '<']) && !local(&name);
                 let place = match tokens.find_component(&name) {
-                    Some(f) if f.id == c.id => name.clone(),
+                    Some(f) if f.id == c.id && plain => name.clone(),
                     _ => c.id.clone(),
                 };
                 let what = match ids.len() {
