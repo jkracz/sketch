@@ -1102,6 +1102,8 @@ fn prop_edits(ed: &Editor, a: &Args, page: usize, ids: &[NodeId]) -> Result<Prop
             }
         }
     }
+    // Removals first, so renaming a property in one call keeps its layer bound.
+    out.binds.sort_by_key(|(_, _, name)| name.is_some());
     if let Some(v) = a.get("variant") {
         let v = v.as_object().ok_or(
             "variant must be an object, e.g. {\"variant\": \"primary\", \"state\": \"default\"}",

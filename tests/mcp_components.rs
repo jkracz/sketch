@@ -494,6 +494,17 @@ fn an_agent_places_a_variant_with_properties_in_one_call() {
     .unwrap_err();
     assert!(err.contains("primary | secondary"), "{err}");
 
+    // Renaming a property in one call keeps its layer bound.
+    let r = call(
+        &mut h,
+        "create_component",
+        json!({"nodeIds": [secondary], "properties": {"caption": {"type": "text", "layer": "Label"}, "label": null}}),
+    );
+    let names: Vec<&str> = (r["properties"].as_array().unwrap().iter())
+        .map(|p| p["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["variant", "icon", "caption"], "{r}");
+
     // A variant name can't also be another variant's property.
     let f = write(&mut h, "root", &icon_button("#000000"))["createdNodeIds"][0].clone();
     let err = try_call(
