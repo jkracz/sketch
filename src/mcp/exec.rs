@@ -34,6 +34,7 @@ use std::rc::Rc;
 use std::sync::{Mutex, OnceLock};
 
 mod components;
+mod hints;
 
 /// What a tool call needs from its surroundings.
 pub trait Host {
@@ -4288,7 +4289,7 @@ fn write_html(ed: &mut Editor, a: &Args) -> ToolResult {
     let page_id = ed.pages[page].id.clone();
     let tokens = ed.tokens.clone();
     let canvas = CanvasStyle::of(ed.canvas_dark).background;
-    let (created, ignored, warnings, instances) = ed.with_page(page, |ed| {
+    let (created, ignored, warnings, instances, found) = ed.with_page(page, |ed| {
         ed.edit("Write HTML", |tx| {
             // Where the new content goes.
             let (parent_id, mut index, old) = match (replace, target) {
@@ -4324,6 +4325,7 @@ fn write_html(ed: &mut Editor, a: &Args) -> ToolResult {
                 local: &local,
             };
             let flex = parent.layout.is_some();
+            let kept: HashSet<NodeId> = b.tx.doc().children(parent_id).iter().copied().collect();
             let made = b.nodes(&tree, &inherited, &parent, &mut index, flex);
             // Root-level content without a position goes where the replaced node was, or
             // into free space.
@@ -4347,8 +4349,14 @@ fn write_html(ed: &mut Editor, a: &Args) -> ToolResult {
                 }
             }
             relayout(b.tx, parent_id.or(made.first().copied()));
+            // Every new sibling, as <body> lists only its first child in `made`.
+            let new: Vec<NodeId> = (b.tx.doc().children(parent_id).iter())
+                .filter(|c| !kept.contains(c))
+                .copied()
+                .collect();
+            let found = hints::find(b.tx.doc(), &tokens, &new);
             let (ig, w) = (b.ignored, b.warnings);
-            (made, ig, w, b.instances)
+            (made, ig, w, b.instances, found)
         })
     });
     if created.is_empty() && !warnings.is_empty() {
@@ -4378,6 +4386,11 @@ fn write_html(ed: &mut Editor, a: &Args) -> ToolResult {
                 .map(|id| instance_json(ed, page, *id))
                 .collect::<Vec<_>>()
         );
+    }
+    if !found.is_empty() {
+        let local = |name: &str| !matches!(components::find_main(ed, name), Ok(None));
+        v["componentHints"] =
+            hints::to_json(&found, &ed.tokens, local, |id| node_key(ed, page, id));
     }
     text(v)
 }

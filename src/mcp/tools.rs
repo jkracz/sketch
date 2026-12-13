@@ -577,7 +577,10 @@ fn core_definitions() -> Vec<Value> {
              all its shadows and blurs. On text, use text-shadow.\n\
              - data-theme=\"dark\" on a frame picks a token mode for it and its children \
              (see get_tokens); var() takes each token's value in that mode.\n\
-             Returns the ids of the created top-level layers and the styles that were ignored.",
+             Returns the ids of the created top-level layers and the styles that were ignored. \
+             componentHints names three or more sibling layers built the same, to make into a \
+             component, and layers that closely match a component of a design system the file \
+             uses, to place instead.",
             json!({
                 "html": {"type": "string", "description": "HTML to parse into layers."},
                 "targetNodeId": {"type": "string", "description": "Target node id, or \"root\" for the page."},
@@ -1082,6 +1085,9 @@ set_text_content) to change every instance. update_styles, set_text_content and 
 on an instance's layers make overrides, which survive edits to the main; get_node_info lists
 them, reset_overrides clears them, and detach_instances turns an instance into plain layers.
 A component can't hold an instance of itself.
+write_html returns componentHints when one call builds three or more sibling layers with the
+same structure and styles, or builds a layer that closely matches a design system component.
+Follow them: make a component, or place the system's.
 To build a component library: make each main, place instances to check them, then
 publish_design_system with notes on which component to use where.
 

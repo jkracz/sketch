@@ -509,3 +509,55 @@ fn a_component_from_a_system_no_longer_published_still_lists_from_the_files_copy
         "{tree}"
     );
 }
+
+#[test]
+fn markup_that_matches_a_system_component_suggests_placing_it() {
+    let store = store();
+    with_components(&store);
+    let mut h = consumer(&store);
+    let ab = call(
+        &mut h,
+        "create_artboard",
+        json!({"name": "Page", "styles": {"width": "600px", "height": "400px"}}),
+    );
+    let button = r##"<div style="width:120px; height:40px; display:flex; align-items:center; justify-content:center; background-color:#2f6bff"><span style="color:#ffffff">Buy now</span></div>"##;
+    let write = |h: &mut exec::SessionHost, html: &str| {
+        call(
+            h,
+            "write_html",
+            json!({"targetNodeId": ab["id"], "mode": "insert-children", "html": html}),
+        )
+    };
+
+    let before = write(&mut h, button);
+    assert!(
+        before.get("componentHints").is_none(),
+        "no hint before the file uses the system: {before}"
+    );
+
+    call(&mut h, "use_design_system", json!({"id": "acme"}));
+    let r = write(&mut h, button);
+    let hint = &r["componentHints"][0];
+    assert_eq!(hint["component"], "Acme/Button", "{r}");
+    assert_eq!(hint["nodeIds"], r["createdNodeIds"], "{r}");
+    assert!(
+        hint["hint"]
+            .as_str()
+            .unwrap()
+            .contains(r#"<x-sketch-instance component="Acme/Button"/>"#),
+        "{r}"
+    );
+    assert!(
+        r.get("instances").is_none(),
+        "the hint doesn't change what gets built: {r}"
+    );
+
+    let other = write(
+        &mut h,
+        r#"<div style="display:flex; padding:24px; border-radius:16px; background-color:#fde68a"><span style="font-size:20px">Note</span></div>"#,
+    );
+    assert!(other.get("componentHints").is_none(), "{other}");
+
+    let placed = write(&mut h, r#"<x-sketch-instance component="Button"/>"#);
+    assert!(placed.get("componentHints").is_none(), "{placed}");
+}
