@@ -208,6 +208,10 @@ impl Editor {
         if !self.doc.get(main).is_some_and(|n| n.component) {
             return Err(format!("node {} is not a main component", main.0));
         }
+        // A drag in progress would write its starting layers back over the restore.
+        if self.is_busy() && self.lent_page.is_none() {
+            return Err("the user is dragging on this page; try again in a moment".into());
+        }
         let page = self.current_page();
         let list = self.revisions(page, main);
         let Some(rev) = list.iter().find(|r| r.id == id) else {

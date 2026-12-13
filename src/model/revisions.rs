@@ -136,12 +136,7 @@ impl Revisions {
             if !labels.contains(&e.summary) && labels.len() < MAX_LABELS {
                 last.summary = format!("{}, {}", last.summary, e.summary);
             }
-            // Folding in an edit that undid the last one leaves two equal revisions.
-            if let [.., a, b] = list.as_slice()
-                && a.nodes == b.nodes
-            {
-                list.pop();
-            }
+            // Kept even when it now matches the one before, so ids are never reused.
             return true;
         }
         let id = list.last().map_or(1, |r| r.id + 1);
@@ -225,6 +220,24 @@ mod tests {
             edit(Author::User, None, "Fill", 40_000),
         );
         assert_eq!(r.of(m).len(), 2, "a later edit starts a new revision");
+    }
+
+    #[test]
+    fn ids_are_never_reused() {
+        let mut r = Revisions::default();
+        let m = NodeId(1);
+        let agent = |call| edit(Author::Agent("Codex".into()), Some(call), "Edit", 0);
+        r.record(m, main_with(1.0), None, agent(1));
+        r.record(m, main_with(2.0), None, edit(Author::User, None, "Fill", 0));
+        r.record(
+            m,
+            main_with(1.0),
+            None,
+            edit(Author::User, None, "Undo Fill", 1),
+        );
+        r.record(m, main_with(3.0), None, agent(2));
+        let ids: Vec<u32> = r.of(m).iter().map(|x| x.id).collect();
+        assert_eq!(ids, [1, 2, 3], "revision 2 still means the user's edit");
     }
 
     #[test]
