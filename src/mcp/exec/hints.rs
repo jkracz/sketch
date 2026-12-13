@@ -224,12 +224,16 @@ pub(super) fn to_json(
                 let c = tokens.component(id)?;
                 let system = tokens.system(&c.system)?;
                 let name = format!("{}/{}", system.name, c.name);
-                // The name works unless another component claims it or it needs escaping;
-                // the id always does.
-                let plain = !name.contains(['"', '&', '<']) && !local(&name);
-                let place = match tokens.find_component(&name) {
-                    Some(f) if f.id == c.id && plain => name.clone(),
-                    _ => c.id.clone(),
+                // The first key write_html resolves to this component, as it tries the
+                // file's own components first. A key that needs escaping is skipped.
+                let place = [name.clone(), c.id.clone()].into_iter().find(|k| {
+                    !k.contains(['"', '&', '<'])
+                        && !local(k)
+                        && tokens.find_component(k).is_some_and(|f| f.id == c.id)
+                });
+                let how = match place {
+                    Some(k) => format!("Place <{INSTANCE_TAG} component=\"{k}\"/> instead"),
+                    None => "Place the component instead".to_string(),
                 };
                 let what = match ids.len() {
                     1 => "This layer closely matches".to_string(),
@@ -239,9 +243,8 @@ pub(super) fn to_json(
                     "nodeIds": list(ids),
                     "component": name,
                     "hint": format!(
-                        "{what} {name} from the {} design system. Place \
-                         <{INSTANCE_TAG} component=\"{place}\"/> instead so it updates with \
-                         the system.",
+                        "{what} {name} from the {} design system. {how} so it updates \
+                         with the system.",
                         system.name
                     ),
                 }))
