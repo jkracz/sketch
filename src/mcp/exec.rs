@@ -315,8 +315,13 @@ pub fn call_as(
     }
     let finishing = name == "finish_working_on_nodes";
     let outer = host.editor().write_log.replace(Vec::new());
+    // The user's unfinished edit is theirs, not the agent's.
+    host.editor().commit_pending();
+    let agent = crate::agents::client_label(c.client.as_deref());
+    let outer_call = (host.editor().agent_call).replace((agent, crate::editor::next_stamp()));
     let r = call(host, name, args);
     let ed = host.editor();
+    ed.agent_call = outer_call;
     let mut touched = std::mem::replace(&mut ed.write_log, outer).unwrap_or_default();
     if finishing {
         if r.is_ok() {
@@ -496,6 +501,8 @@ pub fn call(host: &mut dyn Host, name: &str, args: &Value) -> ToolResult {
                 "detach_instances" => components::detach_instances(ed, &a),
                 "reset_overrides" => components::reset_overrides(ed, &a),
                 "set_instance_properties" => components::set_instance_properties(ed, &a),
+                "get_component_revisions" => components::component_revisions(ed, &a),
+                "restore_component_revision" => components::restore_component_revision(ed, &a),
                 n if super::styles::TOOLS.contains(&n) => super::styles::call(ed, n, &a),
                 n if super::layers::TOOLS.contains(&n) => super::layers::call(ed, n, &a),
                 "finish_working_on_nodes" => {

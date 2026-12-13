@@ -188,6 +188,9 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor, st: &mut UiState) {
             }
             let first = ed.doc.get(ids[0]).cloned().unwrap();
             header(ui, ed, &ids, &first);
+            if first.component && ids.len() == 1 {
+                revisions(ui, ed, &first);
+            }
             separator(ui);
             align_row(ui, ed, &ids);
             separator(ui);
@@ -641,6 +644,66 @@ fn header(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node) {
                 .size(theme::SECONDARY)
                 .color(theme::pal(ui).secondary),
         );
+    }
+}
+
+/// The selected main's revisions, newest first, each with a button to restore it.
+fn revisions(ui: &mut Ui, ed: &mut Editor, main: &Node) {
+    let page = ed.active_page;
+    let current = crate::model::revisions::snapshot(main.id, |id| ed.doc.get(id).cloned());
+    let now = crate::project::now_ms();
+    let rows: Vec<(u32, String, String, bool)> = (ed.revisions(page, main.id).iter().rev())
+        .map(|r| {
+            let when = super::home::relative_time(r.time, now);
+            let meta = format!("{} · {when}", r.author.label());
+            (
+                r.id,
+                r.summary.clone(),
+                meta,
+                current.as_ref() == Some(&r.nodes),
+            )
+        })
+        .collect();
+    if rows.is_empty() {
+        return;
+    }
+    let mut restore = None;
+    egui::CollapsingHeader::new(format!("Revisions ({})", rows.len()))
+        .id_salt(("revisions", main.id))
+        .show(ui, |ui| {
+            for (id, summary, meta, is_current) in rows {
+                egui::Sides::new().shrink_left().truncate().show(
+                    ui,
+                    |ui| {
+                        ui.vertical(|ui| {
+                            ui.label(&summary);
+                            ui.label(
+                                RichText::new(meta)
+                                    .size(theme::SECONDARY)
+                                    .color(theme::pal(ui).secondary),
+                            );
+                        });
+                    },
+                    |ui| {
+                        // Clear of the scroll bar.
+                        ui.add_space(6.0);
+                        if is_current {
+                            ui.label(
+                                RichText::new("Current")
+                                    .size(theme::SECONDARY)
+                                    .color(theme::pal(ui).secondary),
+                            );
+                        } else if ui.small_button("Restore").clicked() {
+                            restore = Some(id);
+                        }
+                    },
+                );
+            }
+        });
+    if let Some(id) = restore
+        && let Err(e) = ed.restore_revision(main.id, id)
+    {
+        ed.status = e;
     }
 }
 

@@ -225,6 +225,7 @@ impl Store {
                 ..Default::default()
             },
             camera: None,
+            revisions: Default::default(),
         };
         let p = Project { dir, manifest };
         p.save_page(&page)?;
@@ -654,6 +655,7 @@ impl Project {
                             ..Default::default()
                         },
                         camera: None,
+                        revisions: Default::default(),
                     })
                 }
                 other => other,

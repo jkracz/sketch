@@ -37,6 +37,7 @@ fn populate(store: &Store) -> Vec<std::path::PathBuf> {
                     name: "Page 1".into(),
                     doc,
                     camera: None,
+                    revisions: Default::default(),
                 }],
             )
             .unwrap();
@@ -771,6 +772,7 @@ fn m2_pages_panel_screenshot() {
         name: name.into(),
         doc,
         camera: None,
+        revisions: Default::default(),
     };
     let mut ed = Editor::default();
     ed.open_pages(

@@ -640,3 +640,129 @@ fn bad_property_declarations_are_rejected_before_anything_changes() {
     assert!(err.contains("same name"), "{err}");
     assert!(!h.ed.doc.get(num(&frame)).unwrap().component);
 }
+
+fn as_agent(h: &mut exec::SessionHost, name: &str, args: Value) -> Value {
+    let c = sketch_rs::mcp::Caller {
+        agent: 1,
+        client: Some("claude-code".into()),
+    };
+    match exec::call_as(h, Some(&c), 0.0, name, &args) {
+        Ok(outs) => match outs.into_iter().next() {
+            Some(Out::Text(t)) => serde_json::from_str(&t).unwrap(),
+            _ => Value::Null,
+        },
+        Err(e) => panic!("{name} failed: {e}"),
+    }
+}
+
+#[test]
+fn an_agent_restores_a_main_it_edited_and_the_revisions_survive_reopening() {
+    let mut h = host();
+    let (main, artboard) = kit(&mut h);
+    let w = write(
+        &mut h,
+        &artboard,
+        "<x-sketch-instance component=\"Button/Primary\"/>",
+    );
+    let inst = w["instances"][0]["id"].clone();
+    let label = w["instances"][0]["textLayers"][0]["id"].clone();
+    call(
+        &mut h,
+        "set_text_content",
+        json!({"updates": [{"nodeId": label, "textContent": "Buy"}]}),
+    );
+    as_agent(
+        &mut h,
+        "update_styles",
+        json!({"updates": [{"nodeIds": [main], "styles": {"backgroundColor": "#dc2626"}}]}),
+    );
+    let red = Some(Color::rgb(0xdc, 0x26, 0x26));
+    assert_eq!(h.ed.doc.get(num(&inst)).unwrap().style.fill(), red);
+
+    let revs = as_agent(&mut h, "get_component_revisions", json!({"nodeId": main}));
+    let list = revs["revisions"].as_array().unwrap();
+    assert_eq!(list.len(), 2, "{revs}");
+    assert_eq!(list[0]["author"], "agent");
+    assert_eq!(list[0]["agent"], "Claude Code");
+    assert_eq!(list[0]["current"], true);
+    assert_eq!(list[1]["author"], "user");
+    assert_eq!(list[1]["current"], false);
+    let before = list[1]["id"].clone();
+
+    let r = as_agent(
+        &mut h,
+        "restore_component_revision",
+        json!({"nodeId": main, "revisionId": before}),
+    );
+    assert_eq!(r["instanceCount"], 1, "{r}");
+    let blue = Some(Color::rgb(0x25, 0x63, 0xeb));
+    assert_eq!(h.ed.doc.get(num(&inst)).unwrap().style.fill(), blue);
+    assert_eq!(
+        text_of(&h, 0, &label),
+        "Buy",
+        "the instance keeps its override"
+    );
+
+    let revs = call(&mut h, "get_component_revisions", json!({"nodeId": main}));
+    let list = revs["revisions"].as_array().unwrap();
+    assert_eq!(list.len(), 3, "the restore is a new revision: {revs}");
+    assert_eq!(list[0]["id"], r["revisionId"]);
+    assert_eq!(list[0]["current"], true);
+    assert_eq!(list[2]["current"], true, "it matches the restored one");
+    assert_eq!(list[1]["current"], false);
+
+    let err = try_call(
+        &mut h,
+        "get_component_revisions",
+        json!({"nodeId": inst.clone()}),
+    )
+    .unwrap_err();
+    assert!(err.contains(&format!("its main is `{}`", main)), "{err}");
+
+    exec::Host::save(&mut h).unwrap();
+    let dir = h.session.project.as_ref().unwrap().dir.clone();
+    let mut h2 = exec::SessionHost::new(h.session.store.clone());
+    h2.session.open(&mut h2.ed, &dir).unwrap();
+    let again = call(&mut h2, "get_component_revisions", json!({"nodeId": main}));
+    assert_eq!(again["revisions"], revs["revisions"], "saved with the page");
+}
+
+#[test]
+fn restoring_brings_back_a_deleted_layer_and_undo_takes_it_away() {
+    let mut h = host();
+    let (main, artboard) = kit(&mut h);
+    let w = write(
+        &mut h,
+        &artboard,
+        "<x-sketch-instance component=\"Button/Primary\"/>",
+    );
+    let inst = num(&w["instances"][0]["id"]);
+    let main_label = h.ed.doc.get(num(&json!(main))).unwrap().children[0];
+    // The user's own edits within 30 s would share the revision that made the main.
+    as_agent(
+        &mut h,
+        "delete_nodes",
+        json!({"nodeIds": [format!("{}:{}", main.split(':').next().unwrap(), main_label.0)]}),
+    );
+    assert!(h.ed.doc.get(inst).unwrap().children.is_empty());
+    let first = call(&mut h, "get_component_revisions", json!({"nodeId": main}))["revisions"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()["id"]
+        .clone();
+    call(
+        &mut h,
+        "restore_component_revision",
+        json!({"nodeId": main, "revisionId": first}),
+    );
+    assert_eq!(
+        h.ed.doc.get(num(&json!(main))).unwrap().children,
+        [main_label]
+    );
+    assert_eq!(h.ed.doc.get(inst).unwrap().children.len(), 1);
+    call(&mut h, "undo", json!({}));
+    assert!(h.ed.doc.get(num(&json!(main))).unwrap().children.is_empty());
+    let revs = call(&mut h, "get_component_revisions", json!({"nodeId": main}));
+    assert_eq!(revs["revisions"][0]["current"], true, "{revs}");
+}

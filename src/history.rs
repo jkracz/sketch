@@ -79,6 +79,9 @@ impl Recording {
     pub fn before(&self, id: NodeId) -> Option<&Option<Node>> {
         self.before.get(&id)
     }
+    pub fn label(&self) -> &str {
+        &self.label
+    }
     /// Record token changes made during this transaction.
     pub fn set_tokens(&mut self, edits: Vec<TokenEdit>) {
         self.tokens = edits;
@@ -288,6 +291,18 @@ impl History {
         let label = c.label.clone();
         self.undo.push(c);
         Some(label)
+    }
+
+    /// Nodes the change last undone (`undone`) or redone touched, with their parents before
+    /// and after it.
+    pub fn last_touched(&self, undone: bool) -> Vec<NodeId> {
+        let Some(c) = (if undone { &self.redo } else { &self.undo }).last() else {
+            return Vec::new();
+        };
+        let parents = |e: &Entry| [&e.before, &e.after].map(|n| n.as_ref().and_then(|n| n.parent));
+        (c.entries.iter())
+            .flat_map(|e| std::iter::once(e.id).chain(parents(e).into_iter().flatten()))
+            .collect()
     }
 
     pub fn generation(&self) -> u64 {

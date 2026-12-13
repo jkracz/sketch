@@ -64,6 +64,36 @@ pub(super) fn definitions() -> Vec<Value> {
             false,
         ),
         tool(
+            "get_component_revisions",
+            "Lists a main component's revisions, newest first. Every edit to a main, by the \
+             user or an agent, saves one: each agent call makes its own, and the user's edits \
+             within 30 s share one. They are saved with the project. Each has id, time (Unix \
+             ms), ago, author (user, agent or unknown), agent (the client's name), summary \
+             (the edits it holds), layers and current (the main looks like it now). The \
+             oldest, by unknown, is how the main looked before its first recorded edit.",
+            json!({
+                "nodeId": {"type": "string", "description": "The main component's id."},
+                "pageId": page_id(),
+            }),
+            &["nodeId"],
+            true,
+        ),
+        tool(
+            "restore_component_revision",
+            "Puts a main component back as one of its revisions left it, as one undo step. \
+             The main keeps its place on the page, every instance updates and keeps its \
+             overrides, and the restore is saved as a new revision, so it can be undone or \
+             restored past. Returns componentId, restored, revisionId (the new latest \
+             revision) and instanceCount.",
+            json!({
+                "nodeId": {"type": "string", "description": "The main component's id."},
+                "revisionId": {"type": "integer", "description": "A revision id from get_component_revisions."},
+                "pageId": page_id(),
+            }),
+            &["nodeId", "revisionId"],
+            false,
+        ),
+        tool(
             "reset_overrides",
             "Resets overrides so the layers and everything inside them follow the main again. \
              Pass an instance to reset all of it, or a layer inside one to reset only that \
