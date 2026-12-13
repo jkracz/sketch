@@ -610,6 +610,16 @@ fn a_system_component_with_variants_places_by_property_and_keeps_values_across_v
         json!(["primary", "secondary"])
     );
 
+    let tree = call(
+        &mut app,
+        "get_design_system",
+        json!({"id": "blitzcribe", "component": "Button", "format": "json"}),
+    );
+    assert_eq!(
+        tree["place"], r#"<x-sketch-instance component="Button" variant="primary"/>"#,
+        "the markup places the variant shown: {tree}"
+    );
+
     call(&mut app, "use_design_system", json!({"id": "blitzcribe"}));
     let r = call(
         &mut app,

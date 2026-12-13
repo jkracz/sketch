@@ -2404,7 +2404,14 @@ fn component_tree(host: &mut dyn Host, p: &Published, key: &str, format: &str) -
         &mut jsx,
     );
     let (w, h) = component_size(c);
-    let place = format!("<{INSTANCE_TAG} component=\"{}\"/>", c.name);
+    // Name the variant, so the markup places the one these layers are.
+    let values: String = (variant(c).into_iter().flatten())
+        .map(|(k, v)| format!(" {k}=\"{}\"", components::attr_escape(v)))
+        .collect();
+    let place = format!(
+        "<{INSTANCE_TAG} component=\"{}\"{values}/>",
+        components::attr_escape(&c.name)
+    );
     let all: Vec<&PublishedComponent> = p.components.iter().collect();
     let defs = (component_entries(&published_set(&all, c)).into_iter())
         .next()

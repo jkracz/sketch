@@ -314,7 +314,12 @@ pub fn pick_variant(
     let default = members.first().copied();
     let score = |m: &BTreeMap<String, String>| {
         (defs.iter())
-            .filter(|d| value(m, &d.name) == default.and_then(|dm| value(dm, &d.name)))
+            .filter(
+                |d| match (value(m, &d.name), default.and_then(|dm| value(dm, &d.name))) {
+                    (Some(x), Some(y)) => same(&x, &y),
+                    (x, y) => x == y,
+                },
+            )
             .count()
     };
     let best = (members.iter().enumerate())
@@ -347,6 +352,22 @@ pub fn overlay(
         .collect();
     out.extend(want.iter().cloned());
     out
+}
+
+/// Member `current`, kept unless `want` sets a variant value, then the member nearest it
+/// that has `want`'s values. With no current member, nearest the default.
+pub fn pick_from(
+    members: &[&BTreeMap<String, String>],
+    current: Option<usize>,
+    want: &[(String, String)],
+) -> Result<usize, String> {
+    let defs = variant_props(members);
+    let changes = (want.iter()).any(|(k, _)| defs.iter().any(|d| same(&d.name, k)));
+    match current {
+        Some(i) if !changes => Ok(i),
+        Some(i) => pick_variant(members, &overlay(members[i], want)),
+        None => pick_variant(members, want),
+    }
 }
 
 /// `variant=primary, state=default`.
@@ -385,25 +406,19 @@ impl TokenSet {
         let Some(c) = self.find_component(name) else {
             return Ok(None);
         };
+        // A component without a main can't be placed; `variants` keeps only sets with one.
+        if c.main().and_then(|m| c.doc.get(m)).is_none() {
+            return Ok(None);
+        }
         let set = self.variants(c);
         let values: Vec<&BTreeMap<String, String>> = (set.iter())
-            .map(|c| {
-                &c.doc
-                    .get(c.main().expect("components have a main"))
-                    .expect("main exists")
-                    .variant
-            })
+            .filter_map(|c| c.main().and_then(|m| c.doc.get(m)).map(|m| &m.variant))
             .collect();
         // An id names one variant; a name, the set.
-        let base = match self.component(name.trim()) {
-            Some(_) => c
-                .doc
-                .get(c.main().expect("components have a main"))
-                .map(|m| m.variant.clone()),
-            None => None,
-        };
-        let want = overlay(&base.unwrap_or_default(), want);
-        let i = pick_variant(&values, &want).map_err(|e| format!("{}: {e}", c.name))?;
+        let current = (self.component(name.trim()).is_some())
+            .then(|| set.iter().position(|o| o.id == c.id))
+            .flatten();
+        let i = pick_from(&values, current, want).map_err(|e| format!("{}: {e}", c.name))?;
         Ok(Some(set[i]))
     }
 }
@@ -440,6 +455,11 @@ mod prop_tests {
         );
         assert_eq!(pick_variant(&set, &want(&[("state", "disabled")])), Ok(3));
         assert_eq!(pick_variant(&set, &want(&[("label", "Save")])), Ok(0));
+        assert_eq!(pick_from(&set, Some(2), &want(&[("label", "Save")])), Ok(2));
+        assert_eq!(
+            pick_from(&set, Some(2), &want(&[("variant", "primary")])),
+            Ok(3)
+        );
         let err = pick_variant(&set, &want(&[("variant", "ghost")])).unwrap_err();
         assert!(err.contains("primary | secondary"), "{err}");
 

@@ -9,7 +9,7 @@ use crate::editor::structure::{Source, swap_main};
 use crate::history::Tx;
 use crate::mcp::html::{Element, Html};
 use crate::model::components::{
-    RESERVED_PROPS, check_prop_name, layer_props, overlay, parse_bool, pick_variant, variant_label,
+    RESERVED_PROPS, check_prop_name, layer_props, parse_bool, pick_from, variant_label,
     variant_props,
 };
 use crate::model::{Document, LinkedComponent, Node, NodeId, PropDef, PropKind};
@@ -162,22 +162,23 @@ impl<'a> MainRef<'a> {
         }
     }
 
-    fn of_system(ed: &'a Editor, c: &'a LinkedComponent) -> MainRef<'a> {
+    fn of_system(ed: &'a Editor, c: &'a LinkedComponent) -> Option<MainRef<'a>> {
+        c.main().and_then(|m| c.doc.get(m))?;
         let set = ed.tokens.variants(c);
         let current = set.iter().position(|o| o.id == c.id).unwrap_or(0);
-        MainRef {
+        Some(MainRef {
             name: (ed.tokens.system(&c.system))
                 .map_or_else(|| c.name.clone(), |s| format!("{}/{}", s.name, c.name)),
             set: set.into_iter().map(Member::System).collect(),
             current,
-        }
+        })
     }
 
     /// For an instance root.
     fn of(ed: &'a Editor, page: usize, n: &Node) -> Option<MainRef<'a>> {
         let l = n.instance.as_ref()?;
         match &l.component {
-            Some(c) => Some(MainRef::of_system(ed, ed.tokens.component(c)?)),
+            Some(c) => MainRef::of_system(ed, ed.tokens.component(c)?),
             None => {
                 let (mp, m) = linked_node(ed, page, n)?;
                 Some(MainRef::local(ed, mp, m))
@@ -276,6 +277,13 @@ fn check_props(name: &str, defs: &[PropDef], want: &[(String, String)]) -> Resul
         }
     }
     Ok(())
+}
+
+/// A value for a double-quoted attribute in write_html.
+pub(super) fn attr_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('<', "&lt;")
 }
 
 /// The attributes of an instance element that set properties.
@@ -447,13 +455,13 @@ pub(super) fn find_main(
     let key = key.trim();
     let mut set = Vec::new();
     // An id names one variant; a name, the set.
-    let mut base = BTreeMap::new();
+    let mut current = None;
     if key.contains(':')
         && let Ok((p, id)) = resolve(ed, key, ed.active_page)
-        && let Some(n) = ed.page_doc(p).get(id).filter(|n| n.component)
+        && ed.page_doc(p).get(id).is_some_and(|n| n.component)
     {
         set = local_set(ed, (p, id));
-        base = n.variant.clone();
+        current = set.iter().position(|m| *m == (p, id));
     }
     if set.is_empty() {
         let named: Vec<(usize, NodeId)> = mains(ed)
@@ -489,8 +497,8 @@ pub(super) fn find_main(
     let values: Vec<&BTreeMap<String, String>> = (set.iter())
         .map(|(p, id)| &ed.page_doc(*p).get(*id).expect("mains exist").variant)
         .collect();
-    let i = pick_variant(&values, &overlay(&base, want))
-        .map_err(|e| format!("{INSTANCE_TAG} `{key}`: {e}"))?;
+    let i =
+        pick_from(&values, current, want).map_err(|e| format!("{INSTANCE_TAG} `{key}`: {e}"))?;
     Ok(Some(set[i]))
 }
 
@@ -534,8 +542,8 @@ impl LocalMains {
                 // A design system's component, or none: `instance_el` warns about that.
                 if let Some(c) = (ed.tokens.find_variant(key, &want))
                     .map_err(|e| format!("{INSTANCE_TAG} {e}"))?
+                    && let Some(r) = MainRef::of_system(ed, c)
                 {
-                    let r = MainRef::of_system(ed, c);
                     check_props(&r.name, &r.defs(ed, r.current), &want)
                         .map_err(|e| format!("{INSTANCE_TAG} {e}"))?;
                 }
@@ -681,14 +689,18 @@ pub(super) fn create_component(ed: &mut Editor, a: &Args) -> ToolResult {
     }
     let example: String = (defs.iter())
         .map(|d| match d.kind {
-            PropKind::Variant => format!(" {}=\"{}\"", d.name, d.default),
+            PropKind::Variant => {
+                let own = (n.variant.iter()).find(|(k, _)| same(k, &d.name));
+                let v = own.map_or(&d.default, |(_, v)| v);
+                format!(" {}=\"{}\"", d.name, attr_escape(v))
+            }
             PropKind::Text => format!(" {}=\"…\"", d.name),
             PropKind::Boolean => format!(" {}=\"{}\"", d.name, d.default != "true"),
         })
         .collect();
     v["next"] = json!(format!(
         "Place instances with <{INSTANCE_TAG} component=\"{}\"{example}/> in write_html.",
-        n.name.replace('"', "'")
+        attr_escape(&n.name)
     ));
     text(v)
 }
@@ -812,6 +824,7 @@ pub(super) fn set_instance_properties(ed: &mut Editor, a: &Args) -> ToolResult {
     // Check every instance before changing any.
     let mut plans: Vec<(usize, Vec<Plan>)> = Vec::new();
     let mut swaps: HashMap<(usize, NodeId), (usize, NodeId)> = HashMap::new();
+    let mut swapped: HashSet<(usize, NodeId)> = HashSet::new();
     for (page, ids) in groups {
         let mut here = Vec::new();
         for id in ids {
@@ -829,8 +842,8 @@ pub(super) fn set_instance_properties(ed: &mut Editor, a: &Args) -> ToolResult {
             let r = MainRef::of(ed, page, n).ok_or_else(|| format!("`{key}`'s main is gone"))?;
             let values = r.values(ed);
             // Variant names left out keep this instance's values.
-            let pick = overlay(values[r.current], &want);
-            let i = pick_variant(&values, &pick).map_err(|e| format!("{}: {e}", r.name))?;
+            let i = pick_from(&values, Some(r.current), &want)
+                .map_err(|e| format!("{}: {e}", r.name))?;
             let defs = r.defs(ed, i);
             check_props(&r.name, &defs, &want)?;
             let mut apply = Vec::new();
@@ -874,6 +887,9 @@ pub(super) fn set_instance_properties(ed: &mut Editor, a: &Args) -> ToolResult {
                 }
                 Member::System(c) => SwapTo::System(c.clone()),
             });
+            if i != r.current {
+                swapped.insert((page, id));
+            }
             if let (true, Member::Page(p, m)) = (i != r.current, r.set[i]) {
                 swaps.insert((page, id), (p, m));
             }
@@ -889,6 +905,22 @@ pub(super) fn set_instance_properties(ed: &mut Editor, a: &Args) -> ToolResult {
             });
         }
         plans.push((page, here));
+    }
+    // A swap rebuilds its instance's layers, so it can't share a call with one inside it.
+    for (page, here) in &plans {
+        let doc = ed.page_doc(*page);
+        for p in here {
+            if let Some(a) =
+                (doc.ancestors(p.root).into_iter()).find(|a| swapped.contains(&(*page, *a)))
+            {
+                return Err(format!(
+                    "`{}` is inside `{}`, whose variant changes in this call. Set it in a \
+                     second call.",
+                    node_key(ed, *page, p.root),
+                    node_key(ed, *page, a)
+                ));
+            }
+        }
     }
     // Like write_html, a main can't come to hold an instance of itself, counting every swap.
     for (&(page, id), &to) in &swaps {
@@ -1052,6 +1084,15 @@ fn prop_edits(ed: &Editor, a: &Args, page: usize, ids: &[NodeId]) -> Result<Prop
                         n.kind.type_name()
                     ));
                 }
+                let other = (out.binds.iter())
+                    .find(|(b, k, n)| *b == id && *k == kind && n.as_deref() != Some(name));
+                if let Some((_, _, Some(o))) = other {
+                    return Err(format!(
+                        "`{}` can't be both `{o}` and `{name}`: a layer has one {} property",
+                        n.name,
+                        kind.label()
+                    ));
+                }
                 out.binds.push((id, kind, Some(name.clone())));
             }
         }
@@ -1060,12 +1101,15 @@ fn prop_edits(ed: &Editor, a: &Args, page: usize, ids: &[NodeId]) -> Result<Prop
         let v = v.as_object().ok_or(
             "variant must be an object, e.g. {\"variant\": \"primary\", \"state\": \"default\"}",
         )?;
-        let mut map = BTreeMap::new();
+        let mut map: BTreeMap<String, String> = BTreeMap::new();
         for (k, val) in v {
             check_prop_name(k)?;
             let val = prop_value(k, val)?.trim().to_string();
             if val.is_empty() {
                 return Err(format!("variant `{k}` needs a value"));
+            }
+            if let Some(o) = map.keys().find(|o| same(o, k)) {
+                return Err(format!("variant `{o}` and `{k}` are the same name"));
             }
             map.insert(k.clone(), val);
         }
@@ -1089,6 +1133,36 @@ fn prop_edits(ed: &Editor, a: &Args, page: usize, ids: &[NodeId]) -> Result<Prop
         (None, [id]) => node(doc, *id)?.variant.clone(),
         _ => BTreeMap::new(),
     };
+    // The other variants of the set this main joins, by its name after this call.
+    let name = (a.str("name").filter(|n| !n.is_empty()))
+        .or_else(|| match ids {
+            [id] => doc.get(*id).map(|n| n.name.as_str()),
+            _ => None,
+        })
+        .unwrap_or("");
+    let others: Vec<(usize, NodeId)> = match variant.is_empty() {
+        true => Vec::new(),
+        false => (mains(ed).into_iter())
+            .filter(|m| !(m.0 == page && ids.contains(&m.1)))
+            .filter(|(p, id)| {
+                (ed.page_doc(*p).get(*id))
+                    .is_some_and(|n| same(&n.name, name) && !n.variant.is_empty())
+            })
+            .collect(),
+    };
+    for (p, id) in others {
+        let theirs = main_layer_props(ed, Member::Page(p, id));
+        let o = node(ed.page_doc(p), id)?;
+        let clash = (variant.keys())
+            .find(|k| theirs.iter().any(|d| same(&d.name, k)))
+            .or_else(|| (o.variant.keys()).find(|k| defs.iter().any(|d| same(&d.name, k))));
+        if let Some(k) = clash {
+            return Err(format!(
+                "`{k}` would name both a variant and a property of {name}; give them different \
+                 names"
+            ));
+        }
+    }
     for (i, d) in defs.iter().enumerate() {
         if defs[..i].iter().any(|o| same(&o.name, &d.name)) {
             return Err(format!(

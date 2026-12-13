@@ -48,8 +48,8 @@ pub(super) fn definitions() -> Vec<Value> {
             "set_instance_properties",
             "Sets component properties on placed instances by name: text, booleans and variants \
              (get_node_info lists an instance's properties). A new variant value swaps the \
-             instance to that variant; it keeps its own position, size and the text and \
-             booleans it had set. A name or value the component lacks fails the call and changes \
+             instance to that variant; it keeps its position, any size it set, and the text \
+             and booleans it had set. A name or value the component lacks fails the call and changes \
              nothing. Returns each instance's component and property values.",
             json!({
                 "nodeIds": ids("Instance ids."),

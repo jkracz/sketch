@@ -494,6 +494,16 @@ fn an_agent_places_a_variant_with_properties_in_one_call() {
     .unwrap_err();
     assert!(err.contains("primary | secondary"), "{err}");
 
+    // A variant name can't also be another variant's property.
+    let f = write(&mut h, "root", &icon_button("#000000"))["createdNodeIds"][0].clone();
+    let err = try_call(
+        &mut h,
+        "create_component",
+        json!({"nodeIds": [f], "name": "Button", "variant": {"label": "big"}}),
+    )
+    .unwrap_err();
+    assert!(err.contains("both a variant and a property"), "{err}");
+
     // A primary inside the secondary main can't become a secondary.
     let nested = write(
         &mut h,
@@ -533,12 +543,42 @@ fn swaps_in_one_call_cant_nest_two_components_in_each_other() {
     )
     .unwrap_err();
     assert!(err.contains("hold an instance of itself"), "{err}");
+    for id in ids {
+        let i = call(&mut h, "get_node_info", json!({"nodeId": id}));
+        assert_eq!(
+            i["properties"]["variant"], "primary",
+            "nothing changed: {i}"
+        );
+    }
     // Each swap alone is fine.
     call(
         &mut h,
         "set_instance_properties",
         json!({"nodeIds": [ids[0]], "properties": {"variant": "secondary"}}),
     );
+
+    // An outer swap rebuilds the instance inside it, so they can't share a call.
+    let outer = write(
+        &mut h,
+        "root",
+        "<x-sketch-instance component=\"Button\" variant=\"secondary\"/>",
+    );
+    let outer = outer["instances"][0]["id"].clone();
+    let inner = write(
+        &mut h,
+        outer.as_str().unwrap(),
+        "<x-sketch-instance component=\"Card\"/>",
+    );
+    let inner = inner["instances"][0]["id"].clone();
+    let err = try_call(
+        &mut h,
+        "set_instance_properties",
+        json!({"nodeIds": [outer, inner], "properties": {"variant": "primary"}}),
+    )
+    .unwrap_err();
+    assert!(err.contains("second call"), "{err}");
+    let i = call(&mut h, "get_node_info", json!({"nodeId": outer}));
+    assert_eq!(i["properties"]["variant"], "secondary", "{i}");
 }
 
 fn layer_key(h: &exec::SessionHost, root: &str, name: &str) -> String {
@@ -567,6 +607,10 @@ fn bad_property_declarations_are_rejected_before_anything_changes() {
             json!({"x": {"type": "text", "layer": "Label"}, "X": {"type": "boolean", "layer": "Icon"}}),
             "both a text and a boolean",
         ),
+        (
+            json!({"label": {"type": "text", "layer": "Label"}, "caption": {"type": "text", "layer": "Label"}}),
+            "can't be both",
+        ),
     ] {
         let err = try_call(
             &mut h,
@@ -576,5 +620,12 @@ fn bad_property_declarations_are_rejected_before_anything_changes() {
         .unwrap_err();
         assert!(err.contains(says), "{props}: {err}");
     }
+    let err = try_call(
+        &mut h,
+        "create_component",
+        json!({"nodeIds": [frame], "variant": {"Mode": "a", "mode": "b"}}),
+    )
+    .unwrap_err();
+    assert!(err.contains("same name"), "{err}");
     assert!(!h.ed.doc.get(num(&frame)).unwrap().component);
 }
