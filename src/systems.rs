@@ -532,7 +532,19 @@ pub fn changes(old: Option<&Published>, prefix: &str, new: &Contents) -> Changes
         old_components,
         &new.components,
         |m| m.id.as_str(),
-        |m| format!("{} component", m.name),
+        |m| match m
+            .nodes
+            .first()
+            .map(|n| &n.variant)
+            .filter(|v| !v.is_empty())
+        {
+            Some(v) => format!(
+                "{} component ({})",
+                m.name,
+                crate::model::components::variant_label(v)
+            ),
+            None => format!("{} component", m.name),
+        },
     );
     c
 }

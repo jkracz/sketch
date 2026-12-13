@@ -15,10 +15,11 @@ use crate::editor::structure::{Source, instantiate};
 use crate::editor::{Editor, hit};
 use crate::geom::{Rect, V2, v2};
 use crate::history::Tx;
+use crate::model::components::{layer_props, variant_label, variant_props};
 use crate::model::{
     AutoLayout, Binding, Color, Direction, Document, EffectStyleDef, EffectVar, Head, ImageMode,
-    Node, NodeId, NodeKind, Paint, PathPoint, Route, Sizing, StyleField, StyleInput, SubPath,
-    TextAlign, TextStyleDef, Token, TokenKind, TokenProp, TokenSet,
+    Node, NodeId, NodeKind, Paint, PathPoint, PropDef, PropKind, Route, Sizing, StyleField,
+    StyleInput, SubPath, TextAlign, TextStyleDef, Token, TokenKind, TokenProp, TokenSet,
 };
 use crate::project::{Entry, Folder, Project, Store};
 use crate::render::gpu::Headless;
@@ -28,7 +29,7 @@ use crate::systems::{
     self as design_systems, PublishRequest, Published, PublishedComponent, Registry,
 };
 use serde_json::{Map, Value, json};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Mutex, OnceLock};
@@ -494,6 +495,7 @@ pub fn call(host: &mut dyn Host, name: &str, args: &Value) -> ToolResult {
                 "create_component" => components::create_component(ed, &a),
                 "detach_instances" => components::detach_instances(ed, &a),
                 "reset_overrides" => components::reset_overrides(ed, &a),
+                "set_instance_properties" => components::set_instance_properties(ed, &a),
                 n if super::styles::TOOLS.contains(&n) => super::styles::call(ed, n, &a),
                 n if super::layers::TOOLS.contains(&n) => super::layers::call(ed, n, &a),
                 "finish_working_on_nodes" => {
@@ -2097,11 +2099,15 @@ fn get_design_system(host: &mut dyn Host, a: &Args) -> ToolResult {
             v["componentCount"] = json!(comps.len());
         } else if !comps.is_empty() {
             v["components"] = json!(
-                comps
-                    .iter()
-                    .map(|c| {
+                component_entries(&comps)
+                    .into_iter()
+                    .map(|(c, defs)| {
                         let (w, h) = component_size(c);
-                        json!({"name": c.name, "width": r2(w), "height": r2(h)})
+                        let mut v = json!({"name": c.name, "width": r2(w), "height": r2(h)});
+                        if !defs.is_empty() {
+                            v["properties"] = components::defs_json(&defs);
+                        }
+                        v
                     })
                     .collect::<Vec<_>>()
             );
@@ -2172,7 +2178,9 @@ fn get_design_system(host: &mut dyn Host, a: &Args) -> ToolResult {
     }
     if !comps.is_empty() {
         out.push_str(&format!(
-            "\n## Components\nPlace one with <{INSTANCE_TAG} component=\"Name\"/> in write_html. \
+            "\n## Components\nPlace one with <{INSTANCE_TAG} component=\"Name\"/> in write_html, \
+             setting properties as attributes. After the size: variant=a|b lists a variant's \
+             values, default first; label=\"…\" is text and icon=true a boolean, with defaults. \
              Pass `component` to load one's layers.\n"
         ));
         if too_many_comps {
@@ -2181,8 +2189,8 @@ fn get_design_system(host: &mut dyn Host, a: &Args) -> ToolResult {
                 comps.len()
             ));
         } else {
-            for c in &comps {
-                out.push_str(&component_line(&p, c));
+            for (c, defs) in component_entries(&comps) {
+                out.push_str(&component_line(&p, c, &defs));
                 out.push('\n');
             }
         }
@@ -2276,22 +2284,87 @@ fn component_size(c: &PublishedComponent) -> (f64, f64) {
     c.nodes.first().map_or((0.0, 0.0), |m| (m.rect.w, m.rect.h))
 }
 
-fn component_line(p: &Published, c: &PublishedComponent) -> String {
+fn variant(c: &PublishedComponent) -> Option<&BTreeMap<String, String>> {
+    c.nodes
+        .first()
+        .map(|m| &m.variant)
+        .filter(|v| !v.is_empty())
+}
+
+/// The variants of `c`'s set in `comps`, default first, the way `TokenSet::variants` orders
+/// them.
+fn published_set<'a>(
+    comps: &[&'a PublishedComponent],
+    c: &'a PublishedComponent,
+) -> Vec<&'a PublishedComponent> {
+    if variant(c).is_none() {
+        return vec![c];
+    }
+    let mut set: Vec<&PublishedComponent> = (comps.iter().copied())
+        .filter(|o| o.name.eq_ignore_ascii_case(&c.name) && variant(o).is_some())
+        .collect();
+    set.sort_by(|a, b| {
+        (a.nodes.first().map(|n| n.id), &a.id).cmp(&(b.nodes.first().map(|n| n.id), &b.id))
+    });
+    set
+}
+
+/// One entry per component, a set of variants as its default, with its properties.
+fn component_entries<'a>(
+    comps: &[&'a PublishedComponent],
+) -> Vec<(&'a PublishedComponent, Vec<PropDef>)> {
+    let mut out: Vec<(&PublishedComponent, Vec<PropDef>)> = Vec::new();
+    for c in comps {
+        let set = published_set(comps, c);
+        if out.iter().any(|(o, _)| std::ptr::eq(*o, set[0])) {
+            continue;
+        }
+        let values: Vec<&BTreeMap<String, String>> =
+            set.iter().filter_map(|m| variant(m)).collect();
+        let mut defs = variant_props(&values);
+        for m in &set {
+            for d in layer_props(m.nodes.iter()) {
+                if !defs.iter().any(|o| o.name.eq_ignore_ascii_case(&d.name)) {
+                    defs.push(d);
+                }
+            }
+        }
+        out.push((set[0], defs));
+    }
+    out
+}
+
+fn component_line(p: &Published, c: &PublishedComponent, defs: &[PropDef]) -> String {
     let (w, h) = component_size(c);
     let mut s = format!("{} {}", c.name, size_short(w, h));
     let named = |o: &&PublishedComponent| o.name.eq_ignore_ascii_case(&c.name);
-    if p.components.iter().filter(named).count() > 1 {
+    if variant(c).is_none() && p.components.iter().filter(named).count() > 1 {
         let id = crate::model::tokens::linked_id(&p.id, &c.id);
         s.push_str(&format!(" (id \"{id}\")"));
+    }
+    for d in defs {
+        let value = match d.kind {
+            PropKind::Variant => d.options.join("|"),
+            PropKind::Boolean => d.default.clone(),
+            PropKind::Text => {
+                let t: String = d.default.chars().take(40).collect();
+                format!("\"{}\"", t.replace('"', "'").replace('\n', " "))
+            }
+        };
+        s.push_str(&format!(" {}={value}", d.name));
     }
     s
 }
 
+/// By id, or by name: a component with variants gives its default.
 fn published_component<'a>(p: &'a Published, key: &str) -> Option<&'a PublishedComponent> {
     let key = key.trim();
     let id = key.strip_prefix(&format!("{}/", p.id)).unwrap_or(key);
-    (p.components.iter().find(|c| c.id == id))
-        .or_else(|| (p.components.iter()).find(|c| c.name.eq_ignore_ascii_case(key)))
+    let all: Vec<&PublishedComponent> = p.components.iter().collect();
+    (p.components.iter().find(|c| c.id == id)).or_else(|| {
+        let c = (p.components.iter()).find(|c| c.name.eq_ignore_ascii_case(key))?;
+        published_set(&all, c).first().copied()
+    })
 }
 
 fn component_tree(host: &mut dyn Host, p: &Published, key: &str, format: &str) -> ToolResult {
@@ -2332,18 +2405,38 @@ fn component_tree(host: &mut dyn Host, p: &Published, key: &str, format: &str) -
     );
     let (w, h) = component_size(c);
     let place = format!("<{INSTANCE_TAG} component=\"{}\"/>", c.name);
+    let all: Vec<&PublishedComponent> = p.components.iter().collect();
+    let defs = (component_entries(&published_set(&all, c)).into_iter())
+        .next()
+        .map(|(_, d)| d)
+        .unwrap_or_default();
     match format {
-        "json" => text(json!({
-            "name": c.name, "system": p.name, "width": r2(w), "height": r2(h),
-            "place": place, "jsx": jsx,
-        })),
-        "text" => Ok(vec![Out::Text(format!(
-            "# {} {} ({} v{})\nPlace it with {place} in write_html.\n\n{jsx}",
-            c.name,
-            size_short(w, h),
-            p.name,
-            p.release
-        ))]),
+        "json" => {
+            let mut v = json!({
+                "name": c.name, "system": p.name, "width": r2(w), "height": r2(h),
+                "place": place, "jsx": jsx,
+            });
+            if let Some(vals) = variant(c) {
+                v["variant"] = json!(vals);
+            }
+            if !defs.is_empty() {
+                v["properties"] = components::defs_json(&defs);
+            }
+            text(v)
+        }
+        "text" => {
+            let mut head = component_line(p, c, &defs);
+            if let Some(vals) = variant(c) {
+                head.push_str(&format!(
+                    "\nThese are the layers of {}; the others differ.",
+                    variant_label(vals)
+                ));
+            }
+            Ok(vec![Out::Text(format!(
+                "# {head} ({} v{})\nPlace it with {place} in write_html.\n\n{jsx}",
+                p.name, p.release
+            ))])
+        }
         f => Err(format!(
             "a component loads as \"text\" or \"json\", not `{f}`"
         )),
@@ -2487,7 +2580,7 @@ fn check_components(host: &mut dyn Host, a: &Args) -> Result<(), String> {
     let ed = host.editor();
     let mut unresolved = Vec::new();
     for c in wanted {
-        if components::find_main(ed, &c)?.is_none() {
+        if components::find_main(ed, &c, &[])?.is_none() {
             unresolved.push(c);
         }
     }
@@ -4068,9 +4161,10 @@ impl Builder<'_, '_> {
         index: &mut Option<usize>,
     ) -> Option<NodeId> {
         let key = el.attr("component").unwrap_or("");
+        let want = components::prop_attrs(el);
         let (local, tokens) = (self.local, self.tokens);
         let system = || {
-            let c = tokens.find_component(key)?;
+            let c = tokens.find_variant(key, &want).ok()??;
             let src = Source {
                 doc: Some(&c.doc),
                 page: None,
@@ -4078,13 +4172,17 @@ impl Builder<'_, '_> {
             };
             Some((src, c.main()?))
         };
-        let Some((src, main)) = local.get(key).or_else(system) else {
+        let Some((src, main)) = local.get(el).or_else(system) else {
             self.warnings.push(format!(
                 "{INSTANCE_TAG}: no component `{key}` in this file or the design systems it \
                  uses. get_basic_info lists the file's components; get_design_system lists a \
                  system's."
             ));
             return None;
+        };
+        let defs = {
+            let mdoc = src.doc.unwrap_or(self.tx.doc());
+            layer_props(mdoc.subtree(main).iter().filter_map(|id| mdoc.get(*id)))
         };
         let id = instantiate(self.tx, src, main, parent.id, *index, None);
         if let Some(i) = index {
@@ -4118,6 +4216,10 @@ impl Builder<'_, '_> {
             .tx
             .node_mut(id)
             .expect("instantiate returns the new instance") = n;
+        // `LocalMains::resolve` checked the names and values.
+        if let Err(e) = components::apply_props(self.tx, id, &defs, &want) {
+            self.warnings.push(format!("{INSTANCE_TAG} `{key}`: {e}"));
+        }
         self.note(&a);
         self.place(id, &a, parent);
         self.instances.push(id);
@@ -4388,7 +4490,7 @@ fn write_html(ed: &mut Editor, a: &Args) -> ToolResult {
         );
     }
     if !found.is_empty() {
-        let local = |name: &str| !matches!(components::find_main(ed, name), Ok(None));
+        let local = |name: &str| !matches!(components::find_main(ed, name, &[]), Ok(None));
         v["componentHints"] =
             hints::to_json(&found, &ed.tokens, local, |id| node_key(ed, page, id));
     }
@@ -4408,6 +4510,9 @@ fn instance_json(ed: &Editor, page: usize, id: NodeId) -> Value {
     let n = doc.get(id).expect("caller passes an existing node");
     if let Some(name) = instance_of(ed, Some(n)).or_else(|| components::main_name(ed, page, n)) {
         v["component"] = json!(name);
+    }
+    if let Some(p) = components::instance_props(ed, page, id) {
+        v["properties"] = p;
     }
     if !texts.is_empty() {
         v["textLayers"] = json!(texts);
@@ -4774,38 +4879,41 @@ fn set_text_content(ed: &mut Editor, a: &Args) -> ToolResult {
                 .unwrap_or("")
                 .to_string())
         },
-        |tx, id, t| {
-            let node = node_mut(tx, id)?;
-            let old_len = node.kind.text().map(|s| s.chars().count()).ok_or_else(|| {
-                format!(
-                    "{} is a {}, not a text layer",
-                    node.name,
-                    node.kind.type_name()
-                )
-            })?;
-            *node.kind.text_mut().expect("checked it is text above") = t.clone();
-            mark_override(node, "text");
-            let len = t.chars().count();
-            for s in &mut node.text_style.spans {
-                if s.start == 0 && s.end >= old_len {
-                    s.end = len;
-                }
-                s.start = s.start.min(len);
-                s.end = s.end.min(len);
-            }
-            node.text_style.spans.retain(|s| s.end > s.start);
-            let size = (node.rect.w, node.rect.h);
-            fit_text(tx, id, false);
-            // Keep the measured size when the main syncs.
-            let node = node_mut(tx, id)?;
-            if (node.rect.w, node.rect.h) != size {
-                mark_override(node, "size");
-            }
-            relayout(tx, Some(id));
-            Ok(())
-        },
+        |tx, id, t| set_text(tx, id, t),
     )?;
     text(json!({"updated": n}))
+}
+
+/// Set a text layer's text, refit it and mark the instance overrides that keep it.
+pub(super) fn set_text(tx: &mut Tx, id: NodeId, t: &str) -> Result<(), String> {
+    let node = node_mut(tx, id)?;
+    let old_len = node.kind.text().map(|s| s.chars().count()).ok_or_else(|| {
+        format!(
+            "{} is a {}, not a text layer",
+            node.name,
+            node.kind.type_name()
+        )
+    })?;
+    *node.kind.text_mut().expect("checked it is text above") = t.to_string();
+    mark_override(node, "text");
+    let len = t.chars().count();
+    for s in &mut node.text_style.spans {
+        if s.start == 0 && s.end >= old_len {
+            s.end = len;
+        }
+        s.start = s.start.min(len);
+        s.end = s.end.min(len);
+    }
+    node.text_style.spans.retain(|s| s.end > s.start);
+    let size = (node.rect.w, node.rect.h);
+    fit_text(tx, id, false);
+    // Keep the measured size when the main syncs.
+    let node = node_mut(tx, id)?;
+    if (node.rect.w, node.rect.h) != size {
+        mark_override(node, "size");
+    }
+    relayout(tx, Some(id));
+    Ok(())
 }
 
 /// Group edits to match `copy_props`, so syncs preserve them.
