@@ -68,6 +68,8 @@ pub struct Recording {
     root_before: Option<Vec<NodeId>>,
     next_id_before: u64,
     tokens: Vec<TokenEdit>,
+    /// `editor::next_stamp` when the transaction began.
+    opened: u64,
 }
 
 impl Recording {
@@ -82,6 +84,10 @@ impl Recording {
     pub fn label(&self) -> &str {
         &self.label
     }
+    /// `editor::next_stamp` when the transaction began, to tell who opened it.
+    pub fn opened(&self) -> u64 {
+        self.opened
+    }
     /// Record token changes made during this transaction.
     pub fn set_tokens(&mut self, edits: Vec<TokenEdit>) {
         self.tokens = edits;
@@ -90,6 +96,7 @@ impl Recording {
         Recording {
             label: label.into(),
             next_id_before: doc.next_id,
+            opened: crate::editor::next_stamp(),
             ..Default::default()
         }
     }

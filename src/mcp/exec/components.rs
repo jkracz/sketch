@@ -1285,11 +1285,14 @@ pub(super) fn restore_component_revision(ed: &mut Editor, a: &Args) -> ToolResul
         .ok_or(
             "missing required argument `revisionId`, a revision id from get_component_revisions",
         )? as u32;
+    let before = ed.revisions(p, m).last().map(|r| r.id);
     let latest = ed.with_page(p, |ed| ed.restore_revision(m, id))?;
     text(json!({
         "componentId": node_key(ed, p, m),
         "restored": id,
         "revisionId": latest,
+        // False when the main already looked like that revision.
+        "changed": before != Some(latest),
         "instanceCount": instance_count(ed, p, m),
     }))
 }

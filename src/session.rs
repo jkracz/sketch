@@ -142,7 +142,8 @@ impl Session {
             // Images first, so a page never references a file that isn't there.
             crate::assets::save_to_dir(
                 &p.dir.join(crate::project::ASSETS_DIR),
-                crate::assets::used_by(&data.doc),
+                // Revisions can bring back an image no layer shows now.
+                crate::assets::used_by_nodes(data.doc.nodes.values().chain(data.revisions.nodes())),
             )?;
             p.save_page(&data)?;
             ed.mark_page_saved(i);

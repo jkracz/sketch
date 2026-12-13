@@ -315,8 +315,6 @@ pub fn call_as(
     }
     let finishing = name == "finish_working_on_nodes";
     let outer = host.editor().write_log.replace(Vec::new());
-    // The user's unfinished edit is theirs, not the agent's.
-    host.editor().commit_pending();
     let agent = crate::agents::client_label(c.client.as_deref());
     let outer_call = (host.editor().agent_call).replace((agent, crate::editor::next_stamp()));
     let r = call(host, name, args);

@@ -307,6 +307,8 @@ pub struct Editor {
     /// While an agent's MCP call runs: the agent's name and a stamp for the call, so the
     /// component revisions it makes credit it.
     pub agent_call: Option<(String, u64)>,
+    /// A component revision restore is committing.
+    restoring: bool,
 }
 
 impl Default for Editor {
@@ -379,6 +381,7 @@ impl Editor {
             agents: Default::default(),
             write_log: None,
             agent_call: None,
+            restoring: false,
         }
     }
 
@@ -413,10 +416,10 @@ impl Editor {
         }
         if let Some((rec, key)) = self.rec.take() {
             let mains = self.edited_mains(&rec);
-            let label = rec.label().to_string();
+            let (label, opened) = (rec.label().to_string(), rec.opened());
             if self.history.commit(&self.doc, rec, key) {
                 self.revision += 1;
-                self.record_revisions(mains, &label);
+                self.record_revisions(mains, &label, opened);
             }
         }
     }

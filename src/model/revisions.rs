@@ -44,6 +44,9 @@ pub struct Revision {
     pub summary: String,
     /// The main, with no parent and at 0,0, then its layers, parents before children.
     pub nodes: Vec<Node>,
+    /// No later edit folds into it, as with a restore.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sealed: bool,
     /// The MCP call that made it: edits in one call share a revision. Not saved.
     #[serde(skip)]
     pub call: Option<u64>,
@@ -55,6 +58,8 @@ pub struct Edit<'a> {
     pub call: Option<u64>,
     pub summary: &'a str,
     pub now: u64,
+    /// Start a revision no edit folds into, before or after (a restore).
+    pub seal: bool,
 }
 
 /// The revisions of one page's mains, by main id, oldest first.
@@ -71,6 +76,17 @@ impl Revisions {
         self.0.get(&main).map_or(&[], Vec::as_slice)
     }
 
+    /// Every layer the revisions hold.
+    pub fn nodes(&self) -> impl Iterator<Item = &Node> {
+        self.0.values().flatten().flat_map(|r| &r.nodes)
+    }
+
+    /// The highest layer id the revisions hold, which new layers must stay above so a
+    /// restore never meets another layer with its id.
+    pub fn max_id(&self) -> u64 {
+        self.nodes().map(|n| n.id.0).max().unwrap_or(0)
+    }
+
     /// Record `snapshot` as `main`'s latest state. `before` is the state before the edit,
     /// kept as the first revision when the main has none yet. Returns false when nothing
     /// changed since the latest revision.
@@ -82,11 +98,18 @@ impl Revisions {
         e: Edit,
     ) -> bool {
         let list = self.0.entry(main).or_default();
-        if list.last().is_some_and(|r| r.nodes == snapshot) {
+        let same = match list.last() {
+            Some(r) => r.nodes == snapshot,
+            None => before.as_ref() == Some(&snapshot),
+        };
+        if same {
+            if list.is_empty() {
+                self.0.remove(&main);
+            }
             return false;
         }
         if list.is_empty()
-            && let Some(before) = before.filter(|b| *b != snapshot)
+            && let Some(before) = before
         {
             list.push(Revision {
                 id: 1,
@@ -94,10 +117,13 @@ impl Revisions {
                 author: Author::Unknown,
                 summary: "Before revision history".into(),
                 nodes: before,
+                sealed: false,
                 call: None,
             });
         }
         if let Some(last) = list.last_mut()
+            && !e.seal
+            && !last.sealed
             && last.author == e.author
             && match e.call {
                 Some(c) => last.call == Some(c),
@@ -125,6 +151,7 @@ impl Revisions {
             author: e.author,
             summary: e.summary.into(),
             nodes: snapshot,
+            sealed: e.seal,
             call: e.call,
         });
         if list.len() > MAX_REVISIONS {
@@ -173,6 +200,7 @@ mod tests {
             call,
             summary,
             now,
+            seal: false,
         }
     }
 
@@ -226,6 +254,31 @@ mod tests {
         assert_eq!(r.of(m)[0].author, Author::Unknown);
         assert_eq!(r.of(m)[0].nodes, main_with(1.0));
         assert!(!r.record(m, main_with(2.0), None, edit(Author::User, None, "x", 0)));
+    }
+
+    #[test]
+    fn an_edit_that_changes_nothing_starts_no_history() {
+        let mut r = Revisions::default();
+        let m = NodeId(1);
+        let moved = edit(Author::User, None, "Move", 0);
+        assert!(!r.record(m, main_with(1.0), Some(main_with(1.0)), moved));
+        assert!(r.is_empty());
+    }
+
+    #[test]
+    fn nothing_folds_into_a_restore_even_after_reopening() {
+        let mut r = Revisions::default();
+        let m = NodeId(1);
+        r.record(m, main_with(1.0), None, edit(Author::User, None, "Fill", 0));
+        let restore = Edit {
+            seal: true,
+            ..edit(Author::User, None, "Restore", 1)
+        };
+        r.record(m, main_with(2.0), None, restore);
+        let mut r: Revisions = serde_json::from_str(&serde_json::to_string(&r).unwrap()).unwrap();
+        r.record(m, main_with(3.0), None, edit(Author::User, None, "Fill", 2));
+        let ids: Vec<u32> = r.of(m).iter().map(|x| x.id).collect();
+        assert_eq!(ids, [1, 2, 3]);
     }
 
     #[test]

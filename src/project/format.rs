@@ -276,7 +276,8 @@ pub fn page_from_json(s: &str) -> Result<PageData, FormatError> {
         name: f.name.clone(),
         nodes,
         root: f.root,
-        next_id: f.next_id.max(max_id + 1),
+        // Ids of layers that only revisions hold stay reserved too.
+        next_id: f.next_id.max(max_id + 1).max(f.revisions.max_id() + 1),
     };
     doc.validate().map_err(FormatError::Invalid)?;
     Ok(PageData {

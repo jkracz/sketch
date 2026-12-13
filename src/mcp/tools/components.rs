@@ -84,7 +84,8 @@ pub(super) fn definitions() -> Vec<Value> {
              The main keeps its place on the page, every instance updates and keeps its \
              overrides, and the restore is saved as a new revision, so it can be undone or \
              restored past. Returns componentId, restored, revisionId (the new latest \
-             revision) and instanceCount.",
+             revision), changed (false when the main already looked like that revision) and \
+             instanceCount.",
             json!({
                 "nodeId": {"type": "string", "description": "The main component's id."},
                 "revisionId": {"type": "integer", "description": "A revision id from get_component_revisions."},
