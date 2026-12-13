@@ -254,7 +254,165 @@ fn path_slug(p: &str) -> String {
     css_slug(&p.trim_end_matches(".$root").replace('.', "-"))
 }
 
-fn collect(group: &Map<String, Value>, path: &[String], ty: Option<&str>, out: &mut Vec<Entry>) {
+// Decode JSON Pointer escapes in RFC 6901 order.
+fn pointer(r: &Value) -> Result<Vec<String>, String> {
+    let s = (r.as_str()).ok_or("A `$ref` must be a string, like \"#/color/brand/$value\".")?;
+    let rest = (s.strip_prefix("#/")).ok_or(format!("`$ref` \"{s}\" points outside this file."))?;
+    if rest
+        .split("~0")
+        .any(|p| p.split("~1").any(|p| p.contains('~')))
+    {
+        return Err(format!("`$ref` \"{s}\" has a `~` that isn't `~0` or `~1`."));
+    }
+    Ok(rest
+        .split('/')
+        .map(|seg| seg.replace("~1", "/").replace("~0", "~"))
+        .collect())
+}
+
+/// An RFC 6901 array index: no sign and no leading zero.
+fn index(seg: &str) -> Option<usize> {
+    let digits = !seg.is_empty() && seg.bytes().all(|b| b.is_ascii_digit());
+    (digits && (seg == "0" || !seg.starts_with('0'))).then(|| seg.parse().ok())?
+}
+
+/// The `$ref`s followed so far for one token.
+#[derive(Default)]
+struct Refs {
+    /// Hops still open, each with the rest of its pointer.
+    stack: Vec<(String, Vec<String>)>,
+    /// Every hop, to bound files whose refs multiply.
+    hops: usize,
+}
+
+fn is_token(doc: &Value, path: &[String]) -> bool {
+    // `$root` is the only reserved key that can name a token.
+    let groups = path.iter().all(|s| s == "$root" || !s.starts_with('$'));
+    let token = (path.iter())
+        .try_fold(doc, |v, seg| v.get(seg))
+        .and_then(Value::as_object)
+        .is_some_and(|t| t.contains_key("$value") || t.contains_key("$ref"));
+    groups && token && !path.is_empty()
+}
+
+// Keep whole-token links as aliases so they survive import.
+fn token_value(doc: &Value, obj: &Map<String, Value>) -> Result<Value, String> {
+    let raw = match obj.get("$value") {
+        Some(v) => v.clone(),
+        None => json!({"$ref": obj.get("$ref")}),
+    };
+    if let Some(r) = raw.get("$ref") {
+        let segs = pointer(r)?;
+        let path = segs.strip_suffix(&["$value".to_string()]).unwrap_or(&segs);
+        if is_token(doc, path) {
+            return Ok(json!(format!("{{{}}}", path.join("."))));
+        }
+    }
+    inline(doc, &raw, &mut Refs::default())
+}
+
+fn inline(doc: &Value, v: &Value, seen: &mut Refs) -> Result<Value, String> {
+    Ok(match v {
+        Value::Object(o) if o.contains_key("$ref") => deref(doc, &o["$ref"], seen)?,
+        Value::Object(o) => Value::Object(
+            (o.iter())
+                .map(|(k, v)| Ok((k.clone(), inline(doc, v, seen)?)))
+                .collect::<Result<_, String>>()?,
+        ),
+        Value::Array(a) => Value::Array(
+            (a.iter())
+                .map(|v| inline(doc, v, seen))
+                .collect::<Result<_, _>>()?,
+        ),
+        v => v.clone(),
+    })
+}
+
+fn deref(doc: &Value, r: &Value, seen: &mut Refs) -> Result<Value, String> {
+    let v = follow(doc, r, &[], seen)?;
+    v.ok_or(format!(
+        "`$ref` \"{}\" points to nothing.",
+        r.as_str().unwrap_or_default()
+    ))
+}
+
+// Resolve only the selected part so references between parts of one value can work.
+fn follow(
+    doc: &Value,
+    r: &Value,
+    rest: &[String],
+    seen: &mut Refs,
+) -> Result<Option<Value>, String> {
+    let mut segs = pointer(r)?;
+    let s = r.as_str().unwrap_or_default();
+    // The same hop with a different `rest` reads another part. A cap catches loops whose
+    // `rest` grows on each pass.
+    let key = (s.to_string(), rest.to_vec());
+    if seen.stack.contains(&key) {
+        return Err(format!("`$ref` \"{s}\" is circular."));
+    }
+    if seen.stack.len() >= 64 {
+        return Err(format!("`$ref` \"{s}\" is more than 64 references deep."));
+    }
+    seen.hops += 1;
+    if seen.hops > 1000 {
+        return Err(format!(
+            "`$ref` \"{s}\" expands to more than 1000 references."
+        ));
+    }
+    seen.stack.push(key);
+    if !rest.is_empty() && is_token(doc, &segs) {
+        segs.push("$value".into());
+    }
+    segs.extend_from_slice(rest);
+    let v = walk(doc, doc, &segs, false, seen)?;
+    seen.stack.pop();
+    Ok(v)
+}
+
+fn walk(
+    doc: &Value,
+    cur: &Value,
+    segs: &[String],
+    in_value: bool,
+    seen: &mut Refs,
+) -> Result<Option<Value>, String> {
+    if let Some(p) = alias_path(cur) {
+        let esc = |s: &str| s.replace('~', "~0").replace('/', "~1");
+        let p: Vec<String> = p.split('.').map(esc).collect();
+        return follow(doc, &json!(format!("#/{}/$value", p.join("/"))), segs, seen);
+    }
+    let Some((seg, rest)) = segs.split_first() else {
+        return match cur.get("$value") {
+            Some(v) => walk(doc, v, &[], true, seen),
+            None => inline(doc, cur, seen).map(Some),
+        };
+    };
+    let child = match cur {
+        Value::Array(a) => index(seg).and_then(|i| a.get(i)),
+        v => v.get(seg),
+    };
+    if let Some(next) = child {
+        return walk(doc, next, rest, in_value || seg == "$value", seen);
+    }
+    let Some(r) = cur.get("$ref") else {
+        return Ok(None);
+    };
+    // A `$ref` inside a value is the value. A `$ref` token holds it under `$value`.
+    match (in_value, seg == "$value") {
+        (true, _) => follow(doc, r, segs, seen),
+        (false, true) => follow(doc, r, rest, seen),
+        (false, false) => Ok(None),
+    }
+}
+
+fn collect(
+    doc: &Value,
+    group: &Map<String, Value>,
+    path: &[String],
+    ty: Option<&str>,
+    out: &mut Vec<Entry>,
+) {
     let ty = group.get("$type").and_then(Value::as_str).or(ty);
     for (key, v) in group {
         let Some(obj) = v.as_object() else { continue };
@@ -267,7 +425,7 @@ fn collect(group: &Map<String, Value>, path: &[String], ty: Option<&str>, out: &
             continue;
         }
         if !obj.contains_key("$value") && !obj.contains_key("$ref") {
-            collect(obj, &path, ty, out);
+            collect(doc, obj, &path, ty, out);
             continue;
         }
         let ext = obj
@@ -275,15 +433,17 @@ fn collect(group: &Map<String, Value>, path: &[String], ty: Option<&str>, out: &
             .and_then(|e| e.get(EXT))
             .and_then(Value::as_object);
         let ext_str = |k: &str| ext.and_then(|e| e.get(k)).and_then(Value::as_str);
-        let mut value = obj.get("$value").cloned().unwrap_or_default();
+        let (mut value, bad) = match token_value(doc, obj) {
+            Ok(v) => (v, None),
+            Err(why) => (Value::Null, Some(why)),
+        };
         if ext.and_then(|e| e.get("em")) == Some(&json!(true)) && value.get("unit").is_some() {
             value["unit"] = json!("em");
         }
         let own = obj.get("$type").and_then(Value::as_str);
         // Untyped aliases inherit from their target before their groups.
         let (kind, group_kind) = match (ext_str("type"), own, ty) {
-            // JSON Pointer references are issue #48.
-            _ if value.is_null() => (Err("`$ref` references aren't supported yet.".into()), None),
+            _ if let Some(why) = bad => (Err(why), None),
             (Some(k), _, _) => (
                 TokenKind::from_key(k).ok_or(format!("Unknown Sketch type \"{k}\".")),
                 None,
@@ -510,7 +670,7 @@ fn import_into(
         .as_object()
         .ok_or("A DTCG file is a JSON object of groups and tokens.")?;
     let mut entries = Vec::new();
-    collect(root, &[], None, &mut entries);
+    collect(doc, root, &[], None, &mut entries);
     if entries.is_empty() {
         return Err("No tokens found. DTCG tokens are objects with a `$value`.".into());
     }
@@ -1014,17 +1174,139 @@ mod tests {
     }
 
     #[test]
-    fn ref_tokens_are_reported_as_skipped() {
-        let doc = json!({"$type": "color",
-            "base": {"$value": "#ffffff"},
-            "g": {"nested": {"$ref": "#/base/$value"}, "$root": {"$ref": "#/base/$value"}},
-            "uses": {"$value": "{g.nested}"}});
+    fn refs_to_whole_tokens_import_as_aliases() {
+        let doc = json!({
+            "color": {"$type": "color", "base": {"$value": "#2f6bff"},
+                "accent": {"$root": {"$value": "#ff0000"}},
+                "a~b/c": {"$value": "#00ff00"}},
+            "g": {
+                "nested": {"$ref": "#/color/base/$value"},
+                "inner": {"$type": "color", "$value": {"$ref": "#/color/base/$value"}},
+                "$root": {"$ref": "#/color/accent/$root/$value"},
+                "escaped": {"$ref": "#/color/a~0b~1c/$value"},
+            },
+            "uses": {"$value": "{g.nested}"},
+        });
+        let mut s = TokenSet::default();
+        let r = import(&mut s, &doc, None).unwrap();
+        assert!(r.skipped.is_empty(), "{r:?}");
+        let css = |n: &str| s.css_value(s.by_css_name(n).unwrap());
+        assert_eq!(css("g-nested"), "var(--color-base)");
+        assert_eq!(css("g-inner"), "var(--color-base)");
+        assert_eq!(css("g"), "var(--color-accent)");
+        assert_eq!(css("g-escaped"), "var(--color-abc)");
+        assert_eq!(css("uses"), "var(--g-nested)");
+    }
+
+    #[test]
+    fn refs_into_part_of_a_value_copy_that_part() {
+        let doc = json!({
+            "brand": {"$type": "color",
+                "$value": {"colorSpace": "srgb", "components": [1, 0, 0]}},
+            "alias": {"$type": "color", "$value": "{brand}"},
+            "via": {"$type": "color", "$ref": "#/alias/$value"},
+            "whole": {"$type": "color", "$ref": "#/brand"},
+            "tint": {"$type": "color", "$value": {"colorSpace": "srgb",
+                "components": [0, {"$ref": "#/via/$value/components/0"},
+                    {"$ref": "#/whole/$value/components/0"}]}},
+            "own": {"$type": "color", "$value": {"colorSpace": "srgb",
+                "components": [{"$ref": "#/own-via/$value/components/1"},
+                    {"$ref": "#/own-via/$value/components/2"}, 1]}},
+            "own-via": {"$type": "color", "$ref": "#/own"},
+            "opacity": {"$type": "number", "a": {"$value": 0.5}, "b": {"$value": "{opacity.a}"}},
+            "space": {"$type": "dimension",
+                "sm": {"$value": {"value": 8, "unit": "px"}},
+                "md": {"$value": {"value": {"$ref": "#/space/sm/$value/value"}, "unit": "rem"}},
+                "half": {"$value": {"value": {"$ref": "#/opacity/b/$value"}, "unit": "rem"}},
+                "n": {"$ref": "#/space/md/$value/value"}},
+        });
+        let mut s = TokenSet::default();
+        let r = import(&mut s, &doc, None).unwrap();
+        assert!(r.skipped.is_empty(), "{r:?}");
+        let css = |n: &str| s.css_value(s.by_css_name(n).unwrap());
+        assert_eq!(css("via"), "var(--alias)");
+        assert_eq!(css("tint"), "#00ffff");
+        assert_eq!(css("own"), "#ffffff");
+        assert_eq!(css("space-md"), "128px");
+        assert_eq!(css("space-half"), "8px");
+        assert_eq!(css("space-n"), "8px");
+    }
+
+    #[test]
+    fn malformed_pointers_and_ref_bombs_are_skipped() {
+        let mut doc = json!({
+            "a~2": {"$type": "color", "$value": "#ffffff"},
+            "brand": {"$type": "color", "$value": {"colorSpace": "srgb", "components": [1, 0, 0]}},
+            "esc": {"$type": "color", "$ref": "#/a~2/$value"},
+            "plus": {"$type": "color", "$value": {"colorSpace": "srgb",
+                "components": [{"$ref": "#/brand/$value/components/+0"}, 0, 0]}},
+            "zero": {"$type": "color", "$value": {"colorSpace": "srgb",
+                "components": [{"$ref": "#/brand/$value/components/00"}, 0, 0]}},
+            "opacity": {"$type": "number", "bomb": {"$ref": "#/$extensions/x/v30"}},
+        });
+        // Each level doubles the last, so v30 would expand to 2^30 values.
+        let mut levels = json!({"v0": 0});
+        for n in 1..=30 {
+            let prev = json!({"$ref": format!("#/$extensions/x/v{}", n - 1)});
+            levels[format!("v{n}")] = json!([prev, prev]);
+        }
+        doc["$extensions"] = json!({"x": levels});
         let mut s = TokenSet::default();
         let r = import(&mut s, &doc, None).unwrap();
         let mut skipped: Vec<&str> = r.skipped.iter().map(|(p, _)| p.as_str()).collect();
-        skipped.sort();
-        assert_eq!(skipped, ["g.$root", "g.nested", "uses"], "{r:?}");
-        assert_eq!(r.created, ["--base"]);
+        skipped.sort_unstable();
+        assert_eq!(skipped, ["esc", "opacity.bomb", "plus", "zero"], "{r:?}");
+    }
+
+    #[test]
+    fn bad_refs_skip_the_token_with_a_reason() {
+        let mut s = TokenSet::default();
+        s.create(TokenKind::Color, "missing", "#123456", None)
+            .unwrap();
+        let before = s.clone();
+        let doc = json!({"$type": "color",
+            "missing": {"$ref": "#/nope/$value"},
+            "number": {"$ref": 5},
+            "outside": {"$ref": "other.tokens.json#/color/$value"},
+            "part": {"$value": {"colorSpace": "srgb", "components": [{"$ref": "#/x/$value"}, 0, 0]}},
+            "grow": {"$ref": "#/grow/$value/x"},
+            "hop": {"$ref": "#/part"},
+            "no-value-hop": {"$value": {"colorSpace": "srgb",
+                "components": [{"$ref": "#/hop/components/1"}, 0, 0]}},
+            "no-value": {"$value": {"colorSpace": "srgb",
+                "components": [{"$ref": "#/part/components/1"}, 0, 0]}},
+            "loop1": {"$value": {"colorSpace": "srgb",
+                "components": [{"$ref": "#/loop2/$value/components/0"}, 0, 0]}},
+            "loop2": {"$value": {"colorSpace": "srgb",
+                "components": [{"$ref": "#/loop1/$value/components/0"}, 0, 0]}},
+        });
+        let r = import(&mut s, &doc, None).unwrap();
+        let mut skipped: Vec<_> = r
+            .skipped
+            .iter()
+            .map(|(path, reason)| {
+                assert!(!reason.trim().is_empty(), "Missing reason for {path}");
+                path.as_str()
+            })
+            .collect();
+        skipped.sort_unstable();
+        assert_eq!(
+            skipped,
+            [
+                "grow",
+                "hop",
+                "loop1",
+                "loop2",
+                "missing",
+                "no-value",
+                "no-value-hop",
+                "number",
+                "outside",
+                "part",
+            ],
+            "{r:?}"
+        );
+        assert_eq!(s, before);
     }
 
     #[test]

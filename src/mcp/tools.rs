@@ -803,7 +803,9 @@ fn core_definitions() -> Vec<Value> {
             "import_tokens",
             "Imports a W3C Design Tokens (DTCG) document in the same format as get_tokens \
              with format \"dtcg\". Group paths become CSS names (`color.brand.500` becomes \
-             `--color-brand-500`), and import preserves `{path}` aliases. Tokens with the same \
+             `--color-brand-500`), and import preserves `{path}` aliases. A local `$ref` to a whole token \
+             (`#/color/brand/$value`) imports as an alias. A reference to part of a value \
+             copies that part. Tokens with the same \
              type and CSS name update in place. Supports color, dimension, fontFamily, \
              fontWeight, number, and Sketch and Tokens Studio type names. For a dimension, \
              the name determines the type, with spacing as the default. A number needs a name \
