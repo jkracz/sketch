@@ -61,6 +61,11 @@ add, rename and remove them; a frame picks one with {\"mode\": \"Dark\"} in upda
 <x-sketch-instance component=\"Name\"/> in write_html. Edits to an instance's layers are \
 overrides; reset_overrides undoes them and detach_instances turns instances into plain layers. \
 get_basic_info lists the file's components; get_node_info shows an instance's main.
+- Component properties: create_component binds a text layer to a text property and any layer \
+to a boolean that shows or hides it, and gives same-named mains variant values to make one \
+component with variants. Set them by name when placing, as in \
+<x-sketch-instance component=\"Button\" variant=\"secondary\" label=\"Save\"/>, or later with \
+set_instance_properties.
 - Design systems are token sets and components other projects publish. list_design_systems \
 gives a short summary of each; get_design_system loads one system's usage notes, tokens and \
 component names (filter by types or namePattern to load less); use_design_system lets the open \
@@ -368,7 +373,9 @@ fn core_definitions() -> Vec<Value> {
              - A main component has component: true and instanceCount.\n\
              - An instance has instanceOf (its component's name) and, for the file's own \
              components, mainComponentId. A layer inside one has instanceRootId. overrides lists \
-             what was changed on that layer.",
+             what was changed on that layer.\n\
+             - properties lists a main's properties (name, type, default, a variant's options) \
+             and an instance's current values; a variant main also has its variant values.",
             json!({"nodeId": node_id("The node to inspect.")}),
             &["nodeId"],
             true,
@@ -569,8 +576,10 @@ fn core_definitions() -> Vec<Value> {
              one of the file's own components (by name or main id, see get_basic_info) or of a \
              component from a design system the file uses (see get_design_system), at its own \
              size unless style sets one. The file's own component wins a name clash; \
-             \"System/Name\" picks a system's. The result lists each instance's text layers \
-             for set_text_content.\n\
+             \"System/Name\" picks a system's. Other attributes set the component's \
+             properties by name, e.g. variant=\"secondary\" label=\"Save\" icon=\"false\"; \
+             an unknown name or value fails the call. The result lists each instance's \
+             properties and text layers.\n\
              - class=\"heading-l\" applies that text style (see get_tokens); inline styles \
              after it override single fields. Text inside the element inherits it.\n\
              - box-shadow: var(--elevation-2) applies that effect style (see get_tokens), with \
@@ -872,14 +881,15 @@ fn core_definitions() -> Vec<Value> {
         tool(
             "get_design_system",
             "Loads one design system: its usage notes, tokens (one compact line each) and \
-             components (name and size). Pass `types` or `namePattern` to load only what the \
+             components (name, size and properties, with a component's variants as one \
+             entry). Pass `types` or `namePattern` to load only what the \
              task needs, and `component` to load one component's layers. Works without an open \
              project.",
             json!({
                 "id": {"type": "string", "description": "The system's id, name or prefix, from list_design_systems."},
                 "types": design_system_types(),
                 "namePattern": {"type": "string", "description": "Glob matched against the full CSS variable name, ignoring case, e.g. \"--brand-color-*\". Text styles match as \".class\", components by name (\"Button*\")."},
-                "component": {"type": "string", "description": "A component's name: returns its layers as JSX instead of the system."},
+                "component": {"type": "string", "description": "A component's name: returns its layers as JSX instead of the system. For a component with variants, its default variant."},
                 "format": {"type": "string", "enum": ["text", "json", "css", "tailwind"], "description": "\"text\" (default): notes and `--name: value;` lines. \"json\": structured. \"css\" or \"tailwind\": a stylesheet without notes or components."},
             }),
             &["id"],
@@ -1088,14 +1098,26 @@ A component can't hold an instance of itself.
 write_html returns componentHints when one call builds three or more sibling layers with the
 same structure and styles, or builds a layer that closely matches a design system component.
 Follow them: make a component, or place the system's.
+Properties: create_component({nodeIds: [main], properties: {label: {type: \"text\", layer:
+\"Label\"}, icon: {type: \"boolean\", layer: \"Icon\"}}}) binds layers by name or id; null
+removes one. Variants: give mains the same name and their own values, e.g. create_component({
+nodeIds: [frame], name: \"Button\", variant: {variant: \"secondary\", state: \"default\"}}).
+The first one made is the default. Place one with
+<x-sketch-instance component=\"Button\" variant=\"secondary\" label=\"Save\" icon=\"false\"/>;
+names left out keep their defaults. set_instance_properties changes them on placed instances;
+a new variant value swaps the instance to that variant and keeps the text and booleans it set.
+A property's value is an override on its layer, so it survives edits and new versions.
 To build a component library: make each main, place instances to check them, then
 publish_design_system with notes on which component to use where.
 
-Design system components: get_design_system lists each as `Name WxH`; pass component: \"Name\"
-to read one's layers as JSX before using it. After use_design_system, place one with
+Design system components: get_design_system lists each as `Name WxH`, then its properties:
+variant=a|b with the default first, label=\"…\" for text and icon=true for booleans, with
+their defaults. A component with variants lists once. Pass component: \"Name\" to read one's
+layers as JSX before using it. After use_design_system, place one with
 <x-sketch-instance component=\"Button\"/> in write_html, inside any frame and flex layout.
 It keeps the component's size unless style sets width or height. write_html returns each
-instance's text layers; change a label with set_text_content. Edits to an instance's layers
+instance's properties and text layers; set properties as attributes when placing it, or
+with set_instance_properties. Edits to an instance's layers
 override the component, and everything else updates when the system publishes a new version.
 get_node_info shows instanceOf for an instance. Don't rebuild a component the system has.
 
@@ -1127,7 +1149,8 @@ svg → vector layers (fill, stroke and color take var(--token) and bind to it, 
 binds to the token on the color around it); br → line break;
 x-sketch-clone node-id=ID → copy of an existing layer;
 x-sketch-instance component=Name → instance of one of the file's components (see get_basic_info)
-or of a design system's (see get_design_system).
+or of a design system's (see get_design_system); other attributes set its properties by name,
+e.g. variant=\"secondary\" label=\"Save\".
 
 Default sizes (like CSS): h1 32px bold, h2 24px bold, h3 20px bold, h4–h6 16px bold, p 16px,
 small 13px, code/pre 14px; color is inherited, default black.

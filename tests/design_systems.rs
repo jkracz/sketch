@@ -561,3 +561,133 @@ fn markup_that_matches_a_system_component_suggests_placing_it() {
     let placed = write(&mut h, r#"<x-sketch-instance component="Button"/>"#);
     assert!(placed.get("componentHints").is_none(), "{placed}");
 }
+
+/// "Blitzcribe" publishes one Button with primary and secondary variants and a label.
+fn blitzcribe(store: &Store) -> exec::SessionHost {
+    let mut h = exec::SessionHost::new(store.clone());
+    h.session.create(&mut h.ed, "Blitzcribe").unwrap();
+    for (variant, color) in [("primary", "#2563eb"), ("secondary", "#16a34a")] {
+        let html = format!(
+            r#"<div layer-name="Button" style="width:120px; height:40px; display:flex; background-color:{color}"><span layer-name="Label" style="color:#ffffff">Label</span></div>"#
+        );
+        let r = call(
+            &mut h,
+            "write_html",
+            json!({"targetNodeId": "root", "mode": "insert-children", "html": html}),
+        );
+        call(
+            &mut h,
+            "create_component",
+            json!({"nodeIds": [r["createdNodeIds"][0]], "name": "Button",
+                   "variant": {"variant": variant},
+                   "properties": {"label": {"type": "text", "layer": "Label"}}}),
+        );
+    }
+    call(&mut h, "publish_design_system", json!({}));
+    h
+}
+
+#[test]
+fn a_system_component_with_variants_places_by_property_and_keeps_values_across_versions() {
+    let store = store();
+    let mut src = blitzcribe(&store);
+    let mut app = consumer(&store);
+
+    let full = call(&mut app, "get_design_system", json!({"id": "blitzcribe"}));
+    let full = full.as_str().unwrap();
+    assert!(
+        full.contains("\nButton 120x40 variant=primary|secondary label=\"Label\"\n"),
+        "one entry for the set: {full}"
+    );
+    let j = call(
+        &mut app,
+        "get_design_system",
+        json!({"id": "blitzcribe", "format": "json"}),
+    );
+    assert_eq!(j["components"].as_array().unwrap().len(), 1, "{j}");
+    assert_eq!(
+        j["components"][0]["properties"][0]["options"],
+        json!(["primary", "secondary"])
+    );
+
+    let tree = call(
+        &mut app,
+        "get_design_system",
+        json!({"id": "blitzcribe", "component": "Button", "format": "json"}),
+    );
+    assert_eq!(
+        tree["place"], r#"<x-sketch-instance component="Button" variant="primary"/>"#,
+        "the markup places the variant shown: {tree}"
+    );
+
+    call(&mut app, "use_design_system", json!({"id": "blitzcribe"}));
+    let r = call(
+        &mut app,
+        "write_html",
+        json!({"targetNodeId": "root", "mode": "insert-children",
+               "html": r#"<x-sketch-instance component="Blitzcribe/Button" variant="secondary" label="Save"/>"#}),
+    );
+    let inst = &r["instances"][0];
+    assert_eq!(inst["component"], "Blitzcribe/Button", "{r}");
+    assert_eq!(
+        inst["properties"],
+        json!({"variant": "secondary", "label": "Save"})
+    );
+    let id = node(&inst["id"]);
+    let green = Color::rgb(0x16, 0xa3, 0x4a);
+    assert_eq!(app.ed.doc.get(id).unwrap().style.fill(), Some(green));
+    call(&mut app, "finish_working_on_nodes", json!({}));
+    let dir = app.session.project.as_ref().unwrap().dir.clone();
+
+    // Version 2 makes the secondary button red and its default label longer.
+    let secondary = src
+        .ed
+        .doc
+        .nodes
+        .values()
+        .find(|n| n.variant.get("variant").map(String::as_str) == Some("secondary"))
+        .unwrap()
+        .id;
+    let page = src.ed.active_page_id()[..6].to_string();
+    call(
+        &mut src,
+        "update_styles",
+        json!({"updates": [{"nodeIds": [format!("{page}:{}", secondary.0)], "styles": {"backgroundColor": "#dc2626"}}]}),
+    );
+    let label = src.ed.doc.get(secondary).unwrap().children[0];
+    call(
+        &mut src,
+        "set_text_content",
+        json!({"updates": [{"nodeId": format!("{page}:{}", label.0), "textContent": "Continue"}]}),
+    );
+    let v2 = call(&mut src, "publish_design_system", json!({}));
+    assert_eq!(v2["version"], 2);
+
+    let mut reopened = exec::SessionHost::new(store.clone());
+    reopened.session.open(&mut reopened.ed, &dir).unwrap();
+    let info = call(
+        &mut reopened,
+        "get_node_info",
+        json!({"nodeId": inst["id"]}),
+    );
+    assert_eq!(
+        info["properties"],
+        json!({"variant": "secondary", "label": "Save"}),
+        "{info}"
+    );
+    let red = Color::rgb(0xdc, 0x26, 0x26);
+    assert_eq!(reopened.ed.doc.get(id).unwrap().style.fill(), Some(red));
+
+    let s = call(
+        &mut reopened,
+        "set_instance_properties",
+        json!({"nodeIds": [inst["id"]], "properties": {"variant": "primary"}}),
+    );
+    assert_eq!(
+        s["updated"][0]["properties"],
+        json!({"variant": "primary", "label": "Save"}),
+        "{s}"
+    );
+    let blue = Color::rgb(0x25, 0x63, 0xeb);
+    assert_eq!(reopened.ed.doc.get(id).unwrap().style.fill(), Some(blue));
+}

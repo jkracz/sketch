@@ -446,6 +446,13 @@ pub struct Node {
     /// Bound fields hold their token's value in that mode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
+    /// Component properties this layer of a main shows. Instance layers find theirs through
+    /// their main, so they keep none.
+    #[serde(default, skip_serializing_if = "super::PropRefs::is_empty")]
+    pub props: super::PropRefs,
+    /// This main's values in its variant set: the mains with its name that have values.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub variant: BTreeMap<String, String>,
 }
 
 /// One anchor of a vector path, with optional bezier handles (node-local, absolute).
@@ -526,6 +533,8 @@ impl Node {
             text_style_ref: None,
             effect_style: None,
             mode: None,
+            props: Default::default(),
+            variant: BTreeMap::new(),
         }
     }
 

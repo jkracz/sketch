@@ -343,3 +343,300 @@ fn one_off_layers_and_placed_instances_get_no_component_hint() {
     assert_eq!(placed["instances"].as_array().unwrap().len(), 4);
     assert!(placed.get("componentHints").is_none(), "{placed}");
 }
+
+/// A button with an icon and a label, in `color`.
+fn icon_button(color: &str) -> String {
+    format!(
+        "<div layer-name=\"Button\" style=\"display:flex;gap:8px;padding:8px 16px;\
+         background:{color}\"><div layer-name=\"Icon\" style=\"width:16px;height:16px;\
+         background:#ffffff\"></div><p layer-name=\"Label\" style=\"color:#ffffff\">Label</p></div>"
+    )
+}
+
+/// Two variants of "Button", primary (blue) first, each with label and icon properties.
+fn button_set(h: &mut exec::SessionHost) -> (String, String) {
+    let mut mains = Vec::new();
+    for (variant, color) in [("primary", "#2563eb"), ("secondary", "#16a34a")] {
+        let frame = write(h, "root", &icon_button(color))["createdNodeIds"][0].clone();
+        let c = call(
+            h,
+            "create_component",
+            json!({"nodeIds": [frame], "name": "Button", "variant": {"variant": variant},
+                   "properties": {"label": {"type": "text", "layer": "Label"},
+                                  "icon": {"type": "boolean", "layer": "Icon"}}}),
+        );
+        assert_eq!(c["variant"], json!({"variant": variant}), "{c}");
+        mains.push(c["componentId"].as_str().unwrap().to_string());
+    }
+    (mains[0].clone(), mains[1].clone())
+}
+
+fn layer<'a>(h: &'a exec::SessionHost, root: &Value, name: &str) -> &'a sketch_rs::model::Node {
+    let doc = &h.ed.doc;
+    doc.subtree(num(root))
+        .into_iter()
+        .map(|id| doc.get(id).unwrap())
+        .find(|n| n.name == name)
+        .unwrap()
+}
+
+#[test]
+fn an_agent_places_a_variant_with_properties_in_one_call() {
+    let mut h = host();
+    let (primary, secondary) = button_set(&mut h);
+    let green = Some(Color::rgb(0x16, 0xa3, 0x4a));
+    let blue = Some(Color::rgb(0x25, 0x63, 0xeb));
+
+    let m = call(&mut h, "get_node_info", json!({"nodeId": primary}));
+    assert_eq!(
+        m["properties"],
+        json!([
+            {"name": "variant", "type": "variant", "default": "primary", "options": ["primary", "secondary"]},
+            {"name": "icon", "type": "boolean", "default": true},
+            {"name": "label", "type": "text", "default": "Label"},
+        ]),
+        "{m}"
+    );
+    let info = call(&mut h, "get_basic_info", json!({}));
+    assert_eq!(
+        info["components"][0]["properties"][1]["name"], "label",
+        "{info}"
+    );
+
+    let w = write(
+        &mut h,
+        "root",
+        "<x-sketch-instance component=\"Button\" variant=\"secondary\" label=\"Save\" icon=\"false\"/>",
+    );
+    let inst = w["instances"][0].clone();
+    assert_eq!(
+        inst["properties"],
+        json!({"variant": "secondary", "label": "Save", "icon": false}),
+        "{w}"
+    );
+    assert_eq!(h.ed.doc.get(num(&inst["id"])).unwrap().style.fill(), green);
+    assert_eq!(layer(&h, &inst["id"], "Label").kind.text().unwrap(), "Save");
+    assert!(!layer(&h, &inst["id"], "Icon").visible);
+
+    let by_id = write(
+        &mut h,
+        "root",
+        &format!("<x-sketch-instance component=\"{secondary}\"/>"),
+    );
+    assert_eq!(
+        by_id["instances"][0]["properties"]["variant"], "secondary",
+        "an id names its own variant: {by_id}"
+    );
+
+    let plain = write(&mut h, "root", "<x-sketch-instance component=\"button\"/>");
+    let plain = &plain["instances"][0];
+    assert_eq!(
+        plain["properties"]["variant"], "primary",
+        "the first made is the default"
+    );
+    assert_eq!(h.ed.doc.get(num(&plain["id"])).unwrap().style.fill(), blue);
+
+    // Swapping the variant keeps the label and icon this instance set.
+    let s = call(
+        &mut h,
+        "set_instance_properties",
+        json!({"nodeIds": [inst["id"]], "properties": {"variant": "primary"}}),
+    );
+    assert_eq!(
+        s["updated"][0]["properties"],
+        json!({"variant": "primary", "label": "Save", "icon": false}),
+        "{s}"
+    );
+    assert_eq!(h.ed.doc.get(num(&inst["id"])).unwrap().style.fill(), blue);
+    call(
+        &mut h,
+        "set_instance_properties",
+        json!({"nodeIds": [inst["id"]], "properties": {"icon": true, "label": "Go"}}),
+    );
+    assert!(layer(&h, &inst["id"], "Icon").visible);
+    // Values are overrides, so they survive edits to the main.
+    let main_label = layer_key(&h, &primary, "Label");
+    call(
+        &mut h,
+        "set_text_content",
+        json!({"updates": [{"nodeId": main_label, "textContent": "Buy"}]}),
+    );
+    assert_eq!(layer(&h, &inst["id"], "Label").kind.text().unwrap(), "Go");
+    assert_eq!(layer(&h, &plain["id"], "Label").kind.text().unwrap(), "Buy");
+
+    for (html, says) in [
+        (
+            "<x-sketch-instance component=\"Button\" variant=\"ghost\"/>",
+            "primary | secondary",
+        ),
+        (
+            "<x-sketch-instance component=\"Button\" lable=\"Save\"/>",
+            "no property `lable`",
+        ),
+        (
+            "<x-sketch-instance component=\"Button\" icon=\"maybe\"/>",
+            "true or false",
+        ),
+    ] {
+        let err = try_call(
+            &mut h,
+            "write_html",
+            json!({"targetNodeId": "root", "mode": "insert-children", "html": html}),
+        )
+        .unwrap_err();
+        assert!(err.contains(says), "{html}: {err}");
+    }
+    let err = try_call(
+        &mut h,
+        "set_instance_properties",
+        json!({"nodeIds": [inst["id"]], "properties": {"variant": "ghost"}}),
+    )
+    .unwrap_err();
+    assert!(err.contains("primary | secondary"), "{err}");
+
+    // Renaming a property in one call keeps its layer bound.
+    let r = call(
+        &mut h,
+        "create_component",
+        json!({"nodeIds": [secondary], "properties": {"caption": {"type": "text", "layer": "Label"}, "label": null}}),
+    );
+    let names: Vec<&str> = (r["properties"].as_array().unwrap().iter())
+        .map(|p| p["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["variant", "icon", "caption"], "{r}");
+
+    // A variant name can't also be another variant's property.
+    let f = write(&mut h, "root", &icon_button("#000000"))["createdNodeIds"][0].clone();
+    let err = try_call(
+        &mut h,
+        "create_component",
+        json!({"nodeIds": [f], "name": "Button", "variant": {"label": "big"}}),
+    )
+    .unwrap_err();
+    assert!(err.contains("both a variant and a property"), "{err}");
+
+    // A primary inside the secondary main can't become a secondary.
+    let nested = write(
+        &mut h,
+        &secondary,
+        "<x-sketch-instance component=\"Button\" variant=\"primary\"/>",
+    );
+    let err = try_call(
+        &mut h,
+        "set_instance_properties",
+        json!({"nodeIds": [nested["instances"][0]["id"]], "properties": {"variant": "secondary"}}),
+    )
+    .unwrap_err();
+    assert!(err.contains("hold an instance of itself"), "{err}");
+}
+
+#[test]
+fn swaps_in_one_call_cant_nest_two_components_in_each_other() {
+    let mut h = host();
+    let (_, a2) = button_set(&mut h);
+    let mut b = Vec::new();
+    for variant in ["primary", "secondary"] {
+        let f = write(&mut h, "root", &icon_button("#000000"))["createdNodeIds"][0].clone();
+        call(
+            &mut h,
+            "create_component",
+            json!({"nodeIds": [f], "name": "Card", "variant": {"variant": variant}}),
+        );
+        b.push(f.as_str().unwrap().to_string());
+    }
+    let in_a = write(&mut h, &a2, "<x-sketch-instance component=\"Card\"/>");
+    let in_b = write(&mut h, &b[1], "<x-sketch-instance component=\"Button\"/>");
+    let ids = [&in_a["instances"][0]["id"], &in_b["instances"][0]["id"]];
+    let err = try_call(
+        &mut h,
+        "set_instance_properties",
+        json!({"nodeIds": ids, "properties": {"variant": "secondary"}}),
+    )
+    .unwrap_err();
+    assert!(err.contains("hold an instance of itself"), "{err}");
+    for id in ids {
+        let i = call(&mut h, "get_node_info", json!({"nodeId": id}));
+        assert_eq!(
+            i["properties"]["variant"], "primary",
+            "nothing changed: {i}"
+        );
+    }
+    // Each swap alone is fine.
+    call(
+        &mut h,
+        "set_instance_properties",
+        json!({"nodeIds": [ids[0]], "properties": {"variant": "secondary"}}),
+    );
+
+    // An outer swap rebuilds the instance inside it, so they can't share a call.
+    let outer = write(
+        &mut h,
+        "root",
+        "<x-sketch-instance component=\"Button\" variant=\"secondary\"/>",
+    );
+    let outer = outer["instances"][0]["id"].clone();
+    let inner = write(
+        &mut h,
+        outer.as_str().unwrap(),
+        "<x-sketch-instance component=\"Card\"/>",
+    );
+    let inner = inner["instances"][0]["id"].clone();
+    let err = try_call(
+        &mut h,
+        "set_instance_properties",
+        json!({"nodeIds": [outer, inner], "properties": {"variant": "primary"}}),
+    )
+    .unwrap_err();
+    assert!(err.contains("second call"), "{err}");
+    let i = call(&mut h, "get_node_info", json!({"nodeId": outer}));
+    assert_eq!(i["properties"]["variant"], "secondary", "{i}");
+}
+
+fn layer_key(h: &exec::SessionHost, root: &str, name: &str) -> String {
+    let id = layer(h, &json!(root), name).id;
+    format!("{}:{}", root.rsplit_once(':').unwrap().0, id.0)
+}
+
+#[test]
+fn bad_property_declarations_are_rejected_before_anything_changes() {
+    let mut h = host();
+    let frame = write(&mut h, "root", &icon_button("#2563eb"))["createdNodeIds"][0].clone();
+    for (props, says) in [
+        (
+            json!({"label": {"type": "text", "layer": "Icon"}}),
+            "needs a text layer",
+        ),
+        (
+            json!({"label": {"type": "text", "layer": "Nope"}}),
+            "no layer `Nope`",
+        ),
+        (
+            json!({"style": {"type": "boolean", "layer": "Icon"}}),
+            "can't name a property",
+        ),
+        (
+            json!({"x": {"type": "text", "layer": "Label"}, "X": {"type": "boolean", "layer": "Icon"}}),
+            "both a text and a boolean",
+        ),
+        (
+            json!({"label": {"type": "text", "layer": "Label"}, "caption": {"type": "text", "layer": "Label"}}),
+            "can't be both",
+        ),
+    ] {
+        let err = try_call(
+            &mut h,
+            "create_component",
+            json!({"nodeIds": [frame], "properties": props}),
+        )
+        .unwrap_err();
+        assert!(err.contains(says), "{props}: {err}");
+    }
+    let err = try_call(
+        &mut h,
+        "create_component",
+        json!({"nodeIds": [frame], "variant": {"Mode": "a", "mode": "b"}}),
+    )
+    .unwrap_err();
+    assert!(err.contains("same name"), "{err}");
+    assert!(!h.ed.doc.get(num(&frame)).unwrap().component);
+}

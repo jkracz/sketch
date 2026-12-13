@@ -8,7 +8,7 @@ pub mod rough;
 pub mod text_styles;
 pub mod tokens;
 
-pub use components::LinkedComponent;
+pub use components::{LinkedComponent, PropDef, PropKind, PropRefs};
 pub use document::Document;
 pub use effect_styles::{EffectStyleDef, EffectVar, StyleEffect};
 pub use effects::{Effect, EffectKind};

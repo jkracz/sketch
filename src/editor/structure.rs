@@ -174,6 +174,8 @@ pub(crate) fn instantiate(
     n.id = id;
     n.children = Vec::new();
     n.component = false;
+    n.props = Default::default();
+    n.variant.clear();
     n.instance = Some(InstanceLink {
         main,
         page: src.page.map(String::from),
@@ -188,6 +190,20 @@ pub(crate) fn instantiate(
         instantiate(tx, src, c, Some(id), None, None);
     }
     id
+}
+
+/// Point instance `root` at another main, such as another variant of its component, and
+/// rebuild its layers from it. The root keeps its own overrides; its layers start over.
+pub(crate) fn swap_main(tx: &mut Tx, src: Source, root: NodeId, main: NodeId) {
+    for k in tx.doc().children(Some(root)).to_vec() {
+        tx.remove(k);
+    }
+    if let Some(l) = tx.node_mut(root).and_then(|n| n.instance.as_mut()) {
+        l.main = main;
+        l.page = src.page.map(String::from);
+        l.component = src.component.map(String::from);
+    }
+    sync_node(tx, src, root, true);
 }
 
 /// Bring one instance subtree in line with its main counterpart.
