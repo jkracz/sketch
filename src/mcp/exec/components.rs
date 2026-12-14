@@ -12,6 +12,7 @@ use crate::model::components::{
     RESERVED_PROPS, check_prop_name, layer_props, parse_bool, pick_from, variant_label,
     variant_props,
 };
+use crate::model::revisions::{Author, snapshot};
 use crate::model::{Document, LinkedComponent, Node, NodeId, PropDef, PropKind};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -84,6 +85,7 @@ pub(super) fn describe(ed: &Editor, page: usize, id: NodeId, v: &mut Value) {
     let n = doc.get(id).expect("caller passes an existing node");
     if n.component {
         v["instanceCount"] = json!(instance_count(ed, page, id));
+        v["revisionCount"] = json!(ed.revisions(page, id).len());
     }
     if is_root(ed, page, n) {
         if let Some((mp, m)) = linked_node(ed, page, n) {
@@ -1224,4 +1226,73 @@ fn apply_prop_edits(ed: &mut Editor, page: usize, main: NodeId, e: PropEdits) ->
         n.name,
         variant_label(&n.variant)
     ))
+}
+
+// ------------------------------------------------------------------------------ revisions
+
+/// The main component `nodeId` names, for the revision tools.
+fn main_arg(ed: &Editor, a: &Args) -> Result<(usize, NodeId), String> {
+    let key = a.req_str("nodeId")?;
+    let (p, id) = resolve(ed, key, page_arg(ed, a)?)?;
+    let n = node(ed.page_doc(p), id)?;
+    if n.component {
+        return Ok((p, id));
+    }
+    let hint = match linked_node(ed, p, n).filter(|_| is_root(ed, p, n)) {
+        Some((mp, m)) => format!("; its main is `{}`", node_key(ed, mp, m)),
+        None => String::new(),
+    };
+    Err(format!("`{key}` is not a main component{hint}"))
+}
+
+pub(super) fn component_revisions(ed: &Editor, a: &Args) -> ToolResult {
+    let (p, m) = main_arg(ed, a)?;
+    let doc = ed.page_doc(p);
+    let now = crate::project::now_ms();
+    let current = snapshot(m, |id| doc.get(id).cloned());
+    let list: Vec<Value> = (ed.revisions(p, m).iter().rev())
+        .map(|r| {
+            let mut v = json!({
+                "id": r.id,
+                "time": r.time,
+                "ago": crate::ui::home::relative_time(r.time, now),
+                "summary": r.summary,
+                "layers": r.nodes.len(),
+                "current": current.as_ref() == Some(&r.nodes),
+            });
+            match &r.author {
+                Author::User => v["author"] = json!("user"),
+                Author::Agent(name) => {
+                    v["author"] = json!("agent");
+                    v["agent"] = json!(name);
+                }
+                Author::Unknown => v["author"] = json!("unknown"),
+            }
+            v
+        })
+        .collect();
+    text(json!({
+        "componentId": node_key(ed, p, m),
+        "name": node(doc, m)?.name,
+        "revisions": list,
+    }))
+}
+
+pub(super) fn restore_component_revision(ed: &mut Editor, a: &Args) -> ToolResult {
+    let (p, m) = main_arg(ed, a)?;
+    let id = (a.num("revisionId"))
+        .filter(|n| n.fract() == 0.0 && (1.0..=u32::MAX as f64).contains(n))
+        .ok_or(
+            "missing required argument `revisionId`, a revision id from get_component_revisions",
+        )? as u32;
+    let before = ed.revisions(p, m).last().map(|r| r.id);
+    let latest = ed.with_page(p, |ed| ed.restore_revision(m, id))?;
+    text(json!({
+        "componentId": node_key(ed, p, m),
+        "restored": id,
+        "revisionId": latest,
+        // False when the main already looked like that revision.
+        "changed": before != Some(latest),
+        "instanceCount": instance_count(ed, p, m),
+    }))
 }

@@ -4,6 +4,7 @@ pub mod effect_styles;
 pub mod effects;
 pub mod node;
 pub mod paint;
+pub mod revisions;
 pub mod rough;
 pub mod text_styles;
 pub mod tokens;

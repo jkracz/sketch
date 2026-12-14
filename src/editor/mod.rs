@@ -9,6 +9,7 @@ pub mod effect_styles;
 pub mod hit;
 pub mod input;
 pub mod pages;
+pub mod revisions;
 pub mod shortcuts;
 pub mod snap;
 pub mod structure;
@@ -303,6 +304,11 @@ pub struct Editor {
     pub agents: crate::agents::Activity,
     /// While an MCP call runs: (page id, node) of every node its edits touched.
     pub write_log: Option<Vec<(String, NodeId)>>,
+    /// While an agent's MCP call runs: the agent's name and a stamp for the call, so the
+    /// component revisions it makes credit it.
+    pub agent_call: Option<(String, u64)>,
+    /// A component revision restore is committing.
+    restoring: bool,
 }
 
 impl Default for Editor {
@@ -374,6 +380,8 @@ impl Editor {
             token_clipboard: Default::default(),
             agents: Default::default(),
             write_log: None,
+            agent_call: None,
+            restoring: false,
         }
     }
 
@@ -406,10 +414,13 @@ impl Editor {
             let page = &self.pages[self.lent_page.unwrap_or(self.active_page)].id;
             log.extend(rec.touched().iter().map(|id| (page.clone(), *id)));
         }
-        if let Some((rec, key)) = self.rec.take()
-            && self.history.commit(&self.doc, rec, key)
-        {
-            self.revision += 1;
+        if let Some((rec, key)) = self.rec.take() {
+            let mains = self.edited_mains(&rec);
+            let (label, opened) = (rec.label().to_string(), rec.opened());
+            if self.history.commit(&self.doc, rec, key) {
+                self.revision += 1;
+                self.record_revisions(mains, &label, opened);
+            }
         }
     }
 
@@ -438,11 +449,16 @@ impl Editor {
         self.end_text_edit();
         self.commit();
         let tokens = self.tokens.clone();
-        if let Some(l) = self.history.undo(&mut self.doc, &mut self.tokens) {
+        let undone = self.history.undo(&mut self.doc, &mut self.tokens);
+        if let Some(l) = &undone {
             self.status = format!("Undo {l}");
         }
         self.meta_dirty |= tokens != self.tokens;
         self.after_history();
+        if undone.is_some() {
+            let summary = self.status.clone();
+            self.record_history_step(true, &summary);
+        }
     }
 
     pub fn redo(&mut self) {
@@ -450,11 +466,16 @@ impl Editor {
         self.end_text_edit();
         self.commit();
         let tokens = self.tokens.clone();
-        if let Some(l) = self.history.redo(&mut self.doc, &mut self.tokens) {
+        let redone = self.history.redo(&mut self.doc, &mut self.tokens);
+        if let Some(l) = &redone {
             self.status = format!("Redo {l}");
         }
         self.meta_dirty |= tokens != self.tokens;
         self.after_history();
+        if redone.is_some() {
+            let summary = self.status.clone();
+            self.record_history_step(false, &summary);
+        }
     }
 
     fn after_history(&mut self) {
@@ -512,6 +533,7 @@ impl Editor {
             clipboard_written: self.clipboard_written.take(),
             // Activity is per project; an MCP call in progress keeps logging from here.
             write_log: self.write_log.take().map(|_| Vec::new()),
+            agent_call: self.agent_call.take(),
             now_ms: self.now_ms,
             ..Editor::new(doc)
         };

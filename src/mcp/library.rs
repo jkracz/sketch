@@ -367,6 +367,7 @@ fn import_as_file_or_library(host: &mut dyn Host, a: &Args) -> ToolResult {
         name: "Page 1".into(),
         doc,
         camera: None,
+        revisions: Default::default(),
     };
     let page_id = page.id.clone();
     let p = host

@@ -66,6 +66,8 @@ to a boolean that shows or hides it, and gives same-named mains variant values t
 component with variants. Set them by name when placing, as in \
 <x-sketch-instance component=\"Button\" variant=\"secondary\" label=\"Save\"/>, or later with \
 set_instance_properties.
+- Every edit to a main saves a revision. get_component_revisions lists them and \
+restore_component_revision puts the main back as one left it, updating every instance.
 - Design systems are token sets and components other projects publish. list_design_systems \
 gives a short summary of each; get_design_system loads one system's usage notes, tokens and \
 component names (filter by types or namePattern to load less); use_design_system lets the open \
@@ -1107,6 +1109,11 @@ The first one made is the default. Place one with
 names left out keep their defaults. set_instance_properties changes them on placed instances;
 a new variant value swaps the instance to that variant and keeps the text and booleans it set.
 A property's value is an override on its layer, so it survives edits and new versions.
+Revisions: every edit to a main saves a revision with its time, author and a summary,
+kept with the project. Before batch-editing mains, get_component_revisions shows each one's
+latest id; if an edit goes wrong, restore_component_revision({nodeId: main, revisionId})
+puts that main back. Instances update and keep their overrides, and the restore is a new
+revision.
 To build a component library: make each main, place instances to check them, then
 publish_design_system with notes on which component to use where.
 

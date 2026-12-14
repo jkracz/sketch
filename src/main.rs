@@ -187,6 +187,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
                     name: "Launch plan".into(),
                     doc: sketch_rs::demo::showcase().doc,
                     camera: None,
+                    revisions: Default::default(),
                 }]
             } else {
                 import::load_any(input.ok_or("missing input file")?.as_ref())?
@@ -253,6 +254,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
                     name: "Page 1".into(),
                     doc: sketch_rs::io::excalidraw::import_scene(&t)?,
                     camera: None,
+                    revisions: Default::default(),
                 }]
             }
             "svg" => {
@@ -262,6 +264,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
                     name: "Page 1".into(),
                     doc: sketch_rs::io::svg_import::import_page(&t, &name)?,
                     camera: None,
+                    revisions: Default::default(),
                 }]
             }
             _ => import::import_as_pages(&p)?.1,

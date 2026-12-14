@@ -640,3 +640,321 @@ fn bad_property_declarations_are_rejected_before_anything_changes() {
     assert!(err.contains("same name"), "{err}");
     assert!(!h.ed.doc.get(num(&frame)).unwrap().component);
 }
+
+fn as_agent(h: &mut exec::SessionHost, name: &str, args: Value) -> Value {
+    let c = sketch_rs::mcp::Caller {
+        agent: 1,
+        client: Some("claude-code".into()),
+    };
+    match exec::call_as(h, Some(&c), 0.0, name, &args) {
+        Ok(outs) => match outs.into_iter().next() {
+            Some(Out::Text(t)) => serde_json::from_str(&t).unwrap(),
+            _ => Value::Null,
+        },
+        Err(e) => panic!("{name} failed: {e}"),
+    }
+}
+
+#[test]
+fn an_agent_restores_a_main_it_edited_and_the_revisions_survive_reopening() {
+    let mut h = host();
+    let (main, artboard) = kit(&mut h);
+    let w = write(
+        &mut h,
+        &artboard,
+        "<x-sketch-instance component=\"Button/Primary\"/>",
+    );
+    let inst = w["instances"][0]["id"].clone();
+    let label = w["instances"][0]["textLayers"][0]["id"].clone();
+    call(
+        &mut h,
+        "set_text_content",
+        json!({"updates": [{"nodeId": label, "textContent": "Buy"}]}),
+    );
+    as_agent(
+        &mut h,
+        "update_styles",
+        json!({"updates": [{"nodeIds": [main], "styles": {"backgroundColor": "#dc2626"}}]}),
+    );
+    let red = Some(Color::rgb(0xdc, 0x26, 0x26));
+    assert_eq!(h.ed.doc.get(num(&inst)).unwrap().style.fill(), red);
+
+    let revs = as_agent(&mut h, "get_component_revisions", json!({"nodeId": main}));
+    let list = revs["revisions"].as_array().unwrap();
+    assert_eq!(list.len(), 2, "{revs}");
+    assert_eq!(list[0]["author"], "agent");
+    assert_eq!(list[0]["agent"], "Claude Code");
+    assert_eq!(list[0]["current"], true);
+    assert_eq!(list[1]["author"], "user");
+    assert_eq!(list[1]["current"], false);
+    let before = list[1]["id"].clone();
+
+    let r = as_agent(
+        &mut h,
+        "restore_component_revision",
+        json!({"nodeId": main, "revisionId": before}),
+    );
+    assert_eq!(r["instanceCount"], 1, "{r}");
+    let blue = Some(Color::rgb(0x25, 0x63, 0xeb));
+    assert_eq!(h.ed.doc.get(num(&inst)).unwrap().style.fill(), blue);
+    assert_eq!(
+        text_of(&h, 0, &label),
+        "Buy",
+        "the instance keeps its override"
+    );
+
+    let revs = call(&mut h, "get_component_revisions", json!({"nodeId": main}));
+    let list = revs["revisions"].as_array().unwrap();
+    assert_eq!(list.len(), 3, "the restore is a new revision: {revs}");
+    assert_eq!(list[0]["id"], r["revisionId"]);
+    assert_eq!(list[0]["current"], true);
+    assert_eq!(list[2]["current"], true, "it matches the restored one");
+    assert_eq!(list[1]["current"], false);
+
+    let err = try_call(
+        &mut h,
+        "get_component_revisions",
+        json!({"nodeId": inst.clone()}),
+    )
+    .unwrap_err();
+    assert!(err.contains(&format!("its main is `{}`", main)), "{err}");
+
+    exec::Host::save(&mut h).unwrap();
+    let dir = h.session.project.as_ref().unwrap().dir.clone();
+    let mut h2 = exec::SessionHost::new(h.session.store.clone());
+    h2.session.open(&mut h2.ed, &dir).unwrap();
+    let again = call(&mut h2, "get_component_revisions", json!({"nodeId": main}));
+    assert_eq!(again["revisions"], revs["revisions"], "saved with the page");
+}
+
+#[test]
+fn restoring_brings_back_a_deleted_layer_and_undo_takes_it_away() {
+    let mut h = host();
+    let (main, artboard) = kit(&mut h);
+    let w = write(
+        &mut h,
+        &artboard,
+        "<x-sketch-instance component=\"Button/Primary\"/>",
+    );
+    let inst = num(&w["instances"][0]["id"]);
+    let main_label = h.ed.doc.get(num(&json!(main))).unwrap().children[0];
+    // The user's own edits within 30 s would share the revision that made the main.
+    as_agent(
+        &mut h,
+        "delete_nodes",
+        json!({"nodeIds": [format!("{}:{}", main.split(':').next().unwrap(), main_label.0)]}),
+    );
+    assert!(h.ed.doc.get(inst).unwrap().children.is_empty());
+    let first = call(&mut h, "get_component_revisions", json!({"nodeId": main}))["revisions"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()["id"]
+        .clone();
+    call(
+        &mut h,
+        "restore_component_revision",
+        json!({"nodeId": main, "revisionId": first}),
+    );
+    assert_eq!(
+        h.ed.doc.get(num(&json!(main))).unwrap().children,
+        [main_label]
+    );
+    assert_eq!(h.ed.doc.get(inst).unwrap().children.len(), 1);
+    call(&mut h, "undo", json!({}));
+    assert!(h.ed.doc.get(num(&json!(main))).unwrap().children.is_empty());
+    let revs = call(&mut h, "get_component_revisions", json!({"nodeId": main}));
+    assert_eq!(revs["revisions"][0]["current"], true, "{revs}");
+}
+
+fn revision_ids(h: &mut exec::SessionHost, main: &str) -> Vec<u64> {
+    let revs = call(h, "get_component_revisions", json!({"nodeId": main}));
+    (revs["revisions"].as_array().unwrap().iter())
+        .map(|r| r["id"].as_u64().unwrap())
+        .collect()
+}
+
+#[test]
+fn a_restore_never_folds_into_the_users_edits() {
+    let mut h = host();
+    let (main, _) = kit(&mut h);
+    as_agent(
+        &mut h,
+        "update_styles",
+        json!({"updates": [{"nodeIds": [main], "styles": {"backgroundColor": "#dc2626"}}]}),
+    );
+    let style = |r: &str| json!({"updates": [{"nodeIds": [main], "styles": {"borderRadius": r}}]});
+    call(&mut h, "update_styles", style("20px"));
+    assert_eq!(revision_ids(&mut h, &main), [3, 2, 1]);
+    call(
+        &mut h,
+        "restore_component_revision",
+        json!({"nodeId": main, "revisionId": 2}),
+    );
+    assert_eq!(
+        revision_ids(&mut h, &main),
+        [4, 3, 2, 1],
+        "the user's edit just before the restore stays"
+    );
+    call(&mut h, "update_styles", style("4px"));
+    assert_eq!(revision_ids(&mut h, &main), [5, 4, 3, 2, 1]);
+}
+
+#[test]
+fn layers_made_after_an_undo_never_take_ids_revisions_hold() {
+    let mut h = host();
+    let (main, _) = kit(&mut h);
+    for _ in 0..3 {
+        call(&mut h, "undo", json!({}));
+    }
+    assert!(h.ed.doc.get(num(&json!(main))).is_none());
+    let b = write(&mut h, "root", BUTTON);
+    let id = b["createdNodeIds"][0].as_str().unwrap();
+    assert_ne!(
+        id, main,
+        "a new frame doesn't inherit the old main's history"
+    );
+    assert!(num(&json!(id)).0 > 2, "{b}");
+}
+
+#[test]
+fn a_restore_that_would_nest_a_component_in_itself_fails() {
+    let mut h = host();
+    let box_ =
+        |name: &str| format!("<div layer-name=\"{name}\" style=\"width:80px;height:80px\"></div>");
+    let mut main = |name: &str| {
+        let f = write(&mut h, "root", &box_(name))["createdNodeIds"][0].clone();
+        call(
+            &mut h,
+            "create_component",
+            json!({"nodeIds": [f], "name": name}),
+        );
+        f.as_str().unwrap().to_string()
+    };
+    let (a, b) = (main("A"), main("B"));
+    let held = write(&mut h, &a, "<x-sketch-instance component=\"B\"/>");
+    let with_b = revision_ids(&mut h, &a)[0];
+    as_agent(
+        &mut h,
+        "delete_nodes",
+        json!({"nodeIds": [held["createdNodeIds"][0]]}),
+    );
+    write(&mut h, &b, "<x-sketch-instance component=\"A\"/>");
+    let err = try_call(
+        &mut h,
+        "restore_component_revision",
+        json!({"nodeId": a, "revisionId": with_b}),
+    )
+    .unwrap_err();
+    assert!(err.contains("nest the component in itself"), "{err}");
+}
+
+#[test]
+fn a_restore_cant_make_two_mains_inside_it_hold_each_other() {
+    let mut h = host();
+    let a = write(
+        &mut h,
+        "root",
+        "<div layer-name=\"A\" style=\"width:200px;height:200px\">\
+         <div layer-name=\"B\" style=\"width:80px;height:80px\"></div></div>",
+    );
+    let (a, b) = (
+        a["createdNodeIds"][0].as_str().unwrap().to_string(),
+        layer_key(&h, a["createdNodeIds"][0].as_str().unwrap(), "B"),
+    );
+    call(
+        &mut h,
+        "create_component",
+        json!({"nodeIds": [b], "name": "B"}),
+    );
+    call(
+        &mut h,
+        "create_component",
+        json!({"nodeIds": [a], "name": "A"}),
+    );
+    let c = write(
+        &mut h,
+        "root",
+        "<div layer-name=\"C\" style=\"width:80px;height:80px\"></div>",
+    );
+    let c = c["createdNodeIds"][0].as_str().unwrap().to_string();
+    call(
+        &mut h,
+        "create_component",
+        json!({"nodeIds": [c], "name": "C"}),
+    );
+    let held = as_agent(
+        &mut h,
+        "write_html",
+        json!({"targetNodeId": b, "mode": "insert-children", "html": "<x-sketch-instance component=\"C\"/>"}),
+    );
+    let with_c = revision_ids(&mut h, &a)[0];
+    as_agent(
+        &mut h,
+        "delete_nodes",
+        json!({"nodeIds": [held["createdNodeIds"][0]]}),
+    );
+    as_agent(
+        &mut h,
+        "write_html",
+        json!({"targetNodeId": c, "mode": "insert-children", "html": "<x-sketch-instance component=\"B\"/>"}),
+    );
+    let err = try_call(
+        &mut h,
+        "restore_component_revision",
+        json!({"nodeId": a, "revisionId": with_c}),
+    )
+    .unwrap_err();
+    assert!(err.contains("nest the component in itself"), "{err}");
+}
+
+#[test]
+fn a_restore_checks_cycles_through_mains_moved_out_since() {
+    let mut h = host();
+    let a = write(
+        &mut h,
+        "root",
+        "<div layer-name=\"A\" style=\"width:300px;height:200px\">\
+         <div layer-name=\"B\" style=\"width:80px;height:80px\"></div></div>",
+    );
+    let a = a["createdNodeIds"][0].as_str().unwrap().to_string();
+    let b = layer_key(&h, &a, "B");
+    call(
+        &mut h,
+        "create_component",
+        json!({"nodeIds": [b], "name": "B"}),
+    );
+    call(
+        &mut h,
+        "create_component",
+        json!({"nodeIds": [a], "name": "A"}),
+    );
+    let inst = as_agent(
+        &mut h,
+        "write_html",
+        json!({"targetNodeId": a, "mode": "insert-children", "html": "<x-sketch-instance component=\"B\"/>"}),
+    );
+    let with_b = revision_ids(&mut h, &a)[0];
+    as_agent(
+        &mut h,
+        "move_nodes",
+        json!({"moves": [{"nodeId": b, "parentId": "root"}]}),
+    );
+    as_agent(
+        &mut h,
+        "delete_nodes",
+        json!({"nodeIds": [inst["createdNodeIds"][0]]}),
+    );
+    as_agent(
+        &mut h,
+        "write_html",
+        json!({"targetNodeId": b, "mode": "insert-children", "html": "<x-sketch-instance component=\"A\"/>"}),
+    );
+    let err = try_call(
+        &mut h,
+        "restore_component_revision",
+        json!({"nodeId": a, "revisionId": with_b}),
+    )
+    .unwrap_err();
+    assert!(err.contains("nest the component in itself"), "{err}");
+}

@@ -4,6 +4,7 @@
 use super::{Editor, Gesture};
 use crate::geom::Camera;
 use crate::history::History;
+use crate::model::revisions::Revisions;
 use crate::model::{Document, NodeId};
 use crate::project::{PageData, new_id};
 
@@ -25,6 +26,8 @@ pub struct PageSlot {
     pub stash: Option<Box<PageStash>>,
     /// History generation at the last save.
     pub saved_gen: u64,
+    /// Past versions of this page's main components, saved with the page.
+    pub revisions: Revisions,
 }
 
 impl PageSlot {
@@ -34,6 +37,7 @@ impl PageSlot {
             name: name.into(),
             stash: None,
             saved_gen: 0,
+            revisions: Revisions::default(),
         }
     }
 }
@@ -76,6 +80,7 @@ impl Editor {
                     })
                 }),
                 saved_gen: 0,
+                revisions: p.revisions,
             })
             .collect();
         self.active_page = active_i;
@@ -322,6 +327,7 @@ impl Editor {
                 ..doc
             },
             camera,
+            revisions: slot.revisions.clone(),
         }
     }
 

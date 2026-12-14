@@ -6,6 +6,7 @@
 //! unit-testable on its own.
 
 use crate::geom::Camera;
+use crate::model::revisions::Revisions;
 use crate::model::{
     Document, EffectStyleDef, LinkedComponent, Mode, Node, NodeId, SystemLink, TextStyleDef,
     TokenSet,
@@ -194,6 +195,8 @@ pub struct PageData {
     pub name: String,
     pub doc: Document,
     pub camera: Option<Camera>,
+    /// Past versions of this page's main components.
+    pub revisions: Revisions,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -207,6 +210,8 @@ struct PageFile {
     next_id: u64,
     root: Vec<NodeId>,
     nodes: Vec<Node>,
+    #[serde(default, skip_serializing_if = "Revisions::is_empty")]
+    revisions: Revisions,
 }
 
 /// Page migrations, indexed by source version: `PAGE_STEPS[0]` turns v1 into v2.
@@ -255,6 +260,7 @@ pub fn page_to_json(p: &PageData) -> String {
         next_id: p.doc.next_id,
         root: p.doc.root.clone(),
         nodes,
+        revisions: p.revisions.clone(),
     };
     serde_json::to_string_pretty(&f).expect("page serializes")
 }
@@ -270,7 +276,8 @@ pub fn page_from_json(s: &str) -> Result<PageData, FormatError> {
         name: f.name.clone(),
         nodes,
         root: f.root,
-        next_id: f.next_id.max(max_id + 1),
+        // Ids of layers that only revisions hold stay reserved too.
+        next_id: f.next_id.max(max_id + 1).max(f.revisions.max_id() + 1),
     };
     doc.validate().map_err(FormatError::Invalid)?;
     Ok(PageData {
@@ -278,6 +285,7 @@ pub fn page_from_json(s: &str) -> Result<PageData, FormatError> {
         name: f.name,
         doc,
         camera: f.camera,
+        revisions: f.revisions,
     })
 }
 
@@ -355,6 +363,7 @@ mod tests {
                 ..ed.doc.clone()
             },
             camera: Some(Camera::default()),
+            revisions: Default::default(),
         };
         let s = page_to_json(&p);
         let back = page_from_json(&s).unwrap();
@@ -430,6 +439,7 @@ mod tests {
             name: "Plan".into(),
             doc: ed.doc.clone(),
             camera: None,
+            revisions: Default::default(),
         };
         let page = page_to_json(&p);
         let old_page = page.replace(PAGE_FORMAT, OLD_PAGE_FORMAT);
